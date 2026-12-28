@@ -292,6 +292,12 @@ pub fn verify_mp4_output(
 
 /// Atomically replaces `target` with `temp` on Windows & Unix while preserving `target` on failure.
 pub fn promote_temp_file(temp: &Path, target: &Path) -> Result<(), String> {
+    if target.is_dir() {
+        return Err(format!(
+            "Refusing to replace directory '{}' with a file.",
+            target.display()
+        ));
+    }
     if let Some(parent) = target.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)

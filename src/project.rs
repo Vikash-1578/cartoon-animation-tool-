@@ -215,8 +215,17 @@ pub fn autosave_path_for(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Guards against accidentally overwriting binary media/source assets with project JSON.
+/// Guards against accidentally overwriting directories or binary media/source assets with project JSON.
 fn ensure_safe_project_target(path: &Path) -> Result<(), String> {
+    if path.as_os_str().is_empty() {
+        return Err("Project destination path cannot be empty.".into());
+    }
+    if path.is_dir() {
+        return Err(format!(
+            "Destination '{}' is a folder, not a file. Please choose a .cartoon.json file path.",
+            path.display()
+        ));
+    }
     if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
         let lower = ext.to_ascii_lowercase();
         if matches!(
@@ -369,6 +378,8 @@ pub(crate) fn save_project_with_fault(
 }
 
 /// Atomically writes an autosave recovery snapshot without destroying any prior valid autosave.
+/// Superseded in the desktop app by `crate::recovery::write_recovery_snapshot` (per-document app-data isolation).
+#[cfg(test)]
 pub fn save_autosave_atomic(project_path: &Path, project: &ProjectFile) -> Result<PathBuf, String> {
     let autosave = autosave_path_for(project_path);
     if let Some(parent) = autosave.parent() {
