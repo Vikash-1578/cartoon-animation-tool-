@@ -5,11 +5,20 @@ use crate::anim::MouthEvent;
 use crate::model::MouthShape;
 
 /// Generates automatic lip-sync viseme events from a standard PCM `.wav` file
-/// (8-bit unsigned or 16-bit signed, mono or stereo) using RMS loudness analysis.
+/// (8-bit unsigned, 16-bit signed, or 24-bit signed, mono or stereo) using RMS loudness + zero-crossing analysis.
 pub fn analyze_wav_lipsync(path: &Path, fps: f32) -> Result<(Vec<MouthEvent>, f32), String> {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if lower != "wav" && lower != "wave" {
+            return Err(format!(
+                "Unsupported audio format '.{lower}'. Please provide a PCM .wav file (convert via: ffmpeg -i input.{lower} -acodec pcm_s16le output.wav)."
+            ));
+        }
+    }
+
     let data = fs::read(path).map_err(|e| format!("Could not read WAV {}: {e}", path.display()))?;
     if data.len() < 44 || &data[0..4] != b"RIFF" || &data[8..12] != b"WAVE" {
-        return Err("Not a valid RIFF/WAVE file.".into());
+        return Err("Not a valid RIFF/WAVE file. Only uncompressed PCM .wav files are supported.".into());
     }
 
     let mut pos = 12usize;
@@ -29,8 +38,13 @@ pub fn analyze_wav_lipsync(path: &Path, fps: f32) -> Result<(Vec<MouthEvent>, f3
         if id == b"fmt " && size >= 16 {
             let audio_format = u16::from_le_bytes([data[pos], data[pos + 1]]);
             if audio_format != 1 {
+                let kind = match audio_format {
+                    3 => "IEEE float",
+                    6 | 7 => "A-law/mu-law compressed",
+                    _ => "compressed/non-PCM",
+                };
                 return Err(format!(
-                    "Only uncompressed PCM WAV (format 1) is supported, got format {audio_format}."
+                    "Unsupported WAV encoding: {kind} (format {audio_format}). Convert to 16-bit or 24-bit PCM WAV via ffmpeg."
                 ));
             }
             channels = u16::from_le_bytes([data[pos + 2], data[pos + 3]]).max(1);
@@ -71,7 +85,6 @@ pub fn analyze_wav_lipsync(path: &Path, fps: f32) -> Result<(Vec<MouthEvent>, f3
         let sum_sq: f32 = slice.iter().map(|s| s * s).sum();
         let rms = (sum_sq / slice.len() as f32).sqrt();
 
-        // Zero-crossing ratio helps distinguish bright vowels/consonants (E/I/S) from O/U/A.
         let mut zc = 0usize;
         for pair in slice.windows(2) {
             if (pair[0] >= 0.0) != (pair[1] >= 0.0) {
@@ -135,40 +148,89 @@ fn decode_mono_samples(pcm: &[u8], channels: u16, bits: u16) -> Result<Vec<f32>,
             }
             Ok(out)
         }
-        other => Err(format!("Unsupported WAV bit depth: {other} (use 8-bit or 16-bit PCM).")),
+        24 => {
+            let stride = 3 * ch;
+            let mut out = Vec::with_capacity(pcm.len() / stride);
+            for frame in pcm.chunks_exact(stride) {
+                let mut sum = 0.0_f32;
+                for c in 0..ch {
+                    let b0 = frame[c * 3];
+                    let b1 = frame[c * 3 + 1];
+                    let b2 = frame[c * 3 + 2];
+                    // Sign-extend 24-bit little-endian integer into i32
+                    let raw = i32::from_le_bytes([b0, b1, b2, if b2 & 0x80 != 0 { 0xFF } else { 0x00 }]);
+                    sum += raw as f32 / 8_388_608.0;
+                }
+                out.push(sum / ch as f32);
+            }
+            Ok(out)
+        }
+        other => Err(format!(
+            "Unsupported WAV bit depth: {other}-bit. Please use 8-bit, 16-bit, or 24-bit PCM WAV."
+        )),
     }
 }
 
-/// Generates instant lip-sync visemes from Hindi (Devanagari/Hinglish) or English dialogue text.
-/// Great for quick storyboarding even before recording a voiceover!
+/// Generates lip-sync visemes from Hindi (Devanagari/Hinglish) or English dialogue text.
+/// Groups common Hinglish digraphs (`aa`, `ee`, `ii`, `oo`, `uu`, `ch`, `sh`, `th`, `dh`, `bh`, `ph`, `kh`, `gh`)
+/// for smoother, more natural mouth animation.
 pub fn generate_text_lipsync(text: &str, start_time: f32, total_duration: f32) -> Vec<MouthEvent> {
     let chars: Vec<char> = text.chars().collect();
     if chars.is_empty() {
         return Vec::new();
     }
 
+    // Tokenize into viseme units (grouping Hinglish digraphs first!)
+    let mut tokens: Vec<(MouthShape, f32)> = Vec::new(); // (viseme, relative weight)
+    let mut i = 0usize;
+    while i < chars.len() {
+        let c0 = chars[i].to_ascii_lowercase();
+        if i + 1 < chars.len() {
+            let c1 = chars[i + 1].to_ascii_lowercase();
+            let digraph = match (c0, c1) {
+                ('a', 'a') => Some((MouthShape::Open, 1.6)),
+                ('e', 'e') | ('i', 'i') => Some((MouthShape::Wide, 1.5)),
+                ('o', 'o') | ('u', 'u') => Some((MouthShape::Round, 1.5)),
+                ('p', 'h') | ('b', 'h') => Some((MouthShape::Closed, 1.1)),
+                ('c', 'h') | ('s', 'h') | ('t', 'h') | ('d', 'h') | ('k', 'h') | ('g', 'h') => {
+                    Some((MouthShape::Small, 1.15))
+                }
+                _ => None,
+            };
+            if let Some(tok) = digraph {
+                tokens.push(tok);
+                i += 2;
+                continue;
+            }
+        }
+
+        let (shape, weight) = match c0 {
+            'a' | 'आ' | 'अ' | 'ा' => (MouthShape::Open, 1.1),
+            'e' | 'i' | 'इ' | 'ई' | 'ए' | 'ऐ' | 'ि' | 'ी' | 'े' | 'ै' => (MouthShape::Wide, 1.0),
+            'o' | 'u' | 'उ' | 'ऊ' | 'ओ' | 'औ' | 'ु' | 'ू' | 'ो' | 'ौ' => (MouthShape::Round, 1.05),
+            'm' | 'b' | 'p' | 'म' | 'ब' | 'प' => (MouthShape::Closed, 0.85),
+            '.' | ',' | '!' | '?' | '।' => (MouthShape::Closed, 1.25),
+            ' ' => (MouthShape::Small, 0.65),
+            _ => (MouthShape::Small, 0.85),
+        };
+        tokens.push((shape, weight));
+        i += 1;
+    }
+
+    let total_weight: f32 = tokens.iter().map(|(_, w)| *w).sum::<f32>().max(0.01);
     let usable = total_duration.max(0.4);
-    let step = (usable / chars.len() as f32).clamp(0.055, 0.14);
+    let unit = usable / total_weight;
 
     let mut events = Vec::new();
     let mut prev: Option<MouthShape> = None;
     let mut t = start_time.max(0.0);
 
-    for ch in chars {
-        let shape = match ch.to_ascii_lowercase() {
-            'a' | 'आ' | 'अ' | 'ा' => MouthShape::Open,
-            'e' | 'i' | 'इ' | 'ई' | 'ए' | 'ऐ' | 'ि' | 'ी' | 'े' | 'ै' => MouthShape::Wide,
-            'o' | 'u' | 'उ' | 'ऊ' | 'ओ' | 'औ' | 'ु' | 'ू' | 'ो' | 'ौ' => MouthShape::Round,
-            'm' | 'b' | 'p' | 'म' | 'ब' | 'प' | '.' | ',' | '!' | '?' | '।' => MouthShape::Closed,
-            ' ' => MouthShape::Small,
-            _ => MouthShape::Small,
-        };
-
+    for (shape, weight) in tokens {
         if prev != Some(shape) {
             events.push(MouthEvent { time: t, shape });
             prev = Some(shape);
         }
-        t += step;
+        t += weight * unit;
     }
 
     events.push(MouthEvent {
@@ -182,50 +244,89 @@ pub fn generate_text_lipsync(text: &str, start_time: f32, total_duration: f32) -
 mod tests {
     use super::*;
 
-    #[test]
-    fn text_lipsync_maps_vowels_and_consonants() {
-        let events = generate_text_lipsync("Namaste dost!", 0.0, 2.0);
-        assert!(events.len() >= 4);
-        assert_eq!(events.last().unwrap().shape, MouthShape::Smile);
-        assert!(events.iter().any(|e| e.shape == MouthShape::Open));
-    }
-
-    #[test]
-    fn wav_lipsync_decodes_pcm_buffer() {
-        // Synthesize a tiny 16-bit mono WAV file in memory (silence + loud tone).
-        let sr = 8000u32;
-        let num_samples = 4000usize; // 0.5s
-        let data_bytes = (num_samples * 2) as u32;
+    fn build_wav_bytes(sample_rate: u32, bits: u16, audio_format: u16, samples_i32: &[i32]) -> Vec<u8> {
+        let bytes_per_sample = (bits / 8) as usize;
+        let data_bytes = (samples_i32.len() * bytes_per_sample) as u32;
         let mut wav = Vec::with_capacity(44 + data_bytes as usize);
         wav.extend_from_slice(b"RIFF");
         wav.extend_from_slice(&(36 + data_bytes).to_le_bytes());
         wav.extend_from_slice(b"WAVE");
         wav.extend_from_slice(b"fmt ");
         wav.extend_from_slice(&16u32.to_le_bytes());
-        wav.extend_from_slice(&1u16.to_le_bytes()); // PCM
-        wav.extend_from_slice(&1u16.to_le_bytes()); // Mono
-        wav.extend_from_slice(&sr.to_le_bytes());
-        wav.extend_from_slice(&(sr * 2).to_le_bytes());
-        wav.extend_from_slice(&2u16.to_le_bytes());
-        wav.extend_from_slice(&16u16.to_le_bytes());
+        wav.extend_from_slice(&audio_format.to_le_bytes());
+        wav.extend_from_slice(&1u16.to_le_bytes()); // mono
+        wav.extend_from_slice(&sample_rate.to_le_bytes());
+        wav.extend_from_slice(&(sample_rate * bytes_per_sample as u32).to_le_bytes());
+        wav.extend_from_slice(&(bytes_per_sample as u16).to_le_bytes());
+        wav.extend_from_slice(&bits.to_le_bytes());
         wav.extend_from_slice(b"data");
         wav.extend_from_slice(&data_bytes.to_le_bytes());
-        for i in 0..num_samples {
-            let s = if i < 1600 {
-                0i16
-            } else {
-                ((i as f32 * 0.25).sin() * 14000.0) as i16
-            };
-            wav.extend_from_slice(&s.to_le_bytes());
+
+        for &s in samples_i32 {
+            match bits {
+                8 => wav.push(((s >> 16) + 128).clamp(0, 255) as u8),
+                16 => wav.extend_from_slice(&((s >> 8) as i16).to_le_bytes()),
+                24 => {
+                    let b = s.to_le_bytes();
+                    wav.extend_from_slice(&[b[0], b[1], b[2]]);
+                }
+                _ => {}
+            }
         }
+        wav
+    }
 
-        let tmp = std::env::temp_dir().join("cm_test_lipsync.wav");
-        fs::write(&tmp, &wav).unwrap();
-        let (events, dur) = analyze_wav_lipsync(&tmp, 20.0).unwrap();
-        let _ = fs::remove_file(&tmp);
+    #[test]
+    fn text_lipsync_groups_hinglish_digraphs() {
+        let events = generate_text_lipsync("Aaj ka khana bhooth", 0.0, 2.0);
+        assert!(events.len() >= 4);
+        assert_eq!(events.first().unwrap().shape, MouthShape::Open); // "aa"
+        assert!(events.iter().any(|e| e.shape == MouthShape::Round)); // "oo"
+        assert!(events.iter().any(|e| e.shape == MouthShape::Closed)); // "bh"
+        assert_eq!(events.last().unwrap().shape, MouthShape::Smile);
+    }
 
-        assert!((dur - 0.5).abs() < 0.05);
-        assert!(events.iter().any(|e| e.shape == MouthShape::Closed));
-        assert!(events.iter().any(|e| e.shape == MouthShape::Open || e.shape == MouthShape::Round || e.shape == MouthShape::Wide));
+    #[test]
+    fn wav_lipsync_decodes_16bit_and_24bit_pcm() {
+        let sr = 8000u32;
+        let samples: Vec<i32> = (0..4000)
+            .map(|i| {
+                if i < 1600 {
+                    0
+                } else {
+                    ((i as f32 * 0.25).sin() * 4_000_000.0) as i32
+                }
+            })
+            .collect();
+
+        // 16-bit
+        let tmp16 = std::env::temp_dir().join("cm_test_lipsync_16.wav");
+        fs::write(&tmp16, build_wav_bytes(sr, 16, 1, &samples)).unwrap();
+        let (ev16, dur16) = analyze_wav_lipsync(&tmp16, 20.0).unwrap();
+        let _ = fs::remove_file(&tmp16);
+        assert!((dur16 - 0.5).abs() < 0.05);
+        assert!(ev16.iter().any(|e| e.shape == MouthShape::Closed));
+
+        // 24-bit
+        let tmp24 = std::env::temp_dir().join("cm_test_lipsync_24.wav");
+        fs::write(&tmp24, build_wav_bytes(sr, 24, 1, &samples)).unwrap();
+        let (ev24, dur24) = analyze_wav_lipsync(&tmp24, 20.0).unwrap();
+        let _ = fs::remove_file(&tmp24);
+        assert!((dur24 - 0.5).abs() < 0.05);
+        assert!(ev24.iter().any(|e| e.shape == MouthShape::Closed));
+        assert!(ev24.iter().any(|e| matches!(e.shape, MouthShape::Open | MouthShape::Round | MouthShape::Wide)));
+    }
+
+    #[test]
+    fn wav_lipsync_rejects_unsupported_formats_clearly() {
+        let mp3_err = analyze_wav_lipsync(Path::new("voice.mp3"), 30.0).unwrap_err();
+        assert!(mp3_err.contains("Unsupported audio format '.mp3'"));
+        assert!(mp3_err.contains("ffmpeg"));
+
+        let tmp_float = std::env::temp_dir().join("cm_test_float.wav");
+        fs::write(&tmp_float, build_wav_bytes(8000, 32, 3, &[0, 0, 0, 0])).unwrap();
+        let float_err = analyze_wav_lipsync(&tmp_float, 20.0).unwrap_err();
+        let _ = fs::remove_file(&tmp_float);
+        assert!(float_err.contains("IEEE float"));
     }
 }

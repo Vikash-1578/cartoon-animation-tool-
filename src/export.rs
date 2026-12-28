@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::Arc;
 
 use crate::anim::AnimationClip;
 use crate::draw_list::{build_scene_draw_list, resolve_sprite_corners, DrawCmd, DrawViewport};
@@ -26,19 +27,32 @@ impl Default for ExportConfig {
 }
 
 /// Fast pure-Rust anti-aliased RGBA pixel rasterizer for `Vec<DrawCmd>`.
-struct Canvas {
+/// Designed to be allocated once per worker thread and reused across all frames.
+pub(crate) struct Canvas {
     width: u32,
     height: u32,
     pixels: Vec<u8>,
 }
 
 impl Canvas {
-    fn new(width: u32, height: u32) -> Self {
+    pub(crate) fn new(width: u32, height: u32) -> Self {
         Self {
             width,
             height,
             pixels: vec![0; (width as usize) * (height as usize) * 4],
         }
+    }
+
+    pub(crate) fn clear(&mut self) {
+        self.pixels.fill(0);
+    }
+
+    pub(crate) fn as_bytes(&self) -> &[u8] {
+        &self.pixels
+    }
+
+    pub(crate) fn as_bytes_mut(&mut self) -> &mut [u8] {
+        &mut self.pixels
     }
 
     #[inline]
@@ -474,30 +488,54 @@ fn glyph_5x7(ch: char) -> [u8; 7] {
     }
 }
 
+/// Returns a bounded worker count for parallel headless frame rendering.
+pub(crate) fn default_worker_count() -> usize {
+    std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4)
+        .clamp(1, 8)
+}
+
+/// Applies a linear fade multiplier (`0.0` black .. `1.0` unchanged) to an RGBA buffer in place.
+pub(crate) fn apply_fade(rgba: &mut [u8], factor: f32) {
+    let k = factor.clamp(0.0, 1.0);
+    if k >= 0.999 {
+        return;
+    }
+    for px in rgba.chunks_exact_mut(4) {
+        px[0] = (px[0] as f32 * k) as u8;
+        px[1] = (px[1] as f32 * k) as u8;
+        px[2] = (px[2] as f32 * k) as u8;
+    }
+}
+
 /// Renders one complete frame using the canonical `draw_list::build_scene_draw_list` command list.
 #[allow(dead_code)]
 pub fn render_frame_rgba(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
     let mut cache = ImageCache::default();
-    render_frame_rgba_cached(scene, width, height, 0.0, &mut cache)
+    cache.preload_scene(scene);
+    let mut canvas = Canvas::new(width, height);
+    render_frame_into(&mut canvas, scene, 0.0, &cache);
+    canvas.pixels
 }
 
-/// Renders one frame at `time_sec` with an external decoded image cache (used by MP4 exporters).
-pub fn render_frame_rgba_cached(
+/// Renders one frame at `time_sec` directly into a reusable `Canvas` buffer using a thread-safe
+/// preloaded `&ImageCache` (zero per-frame RGBA allocation, zero image copying!).
+pub(crate) fn render_frame_into(
+    canvas: &mut Canvas,
     scene: &Scene,
-    width: u32,
-    height: u32,
     time_sec: f32,
-    cache: &mut ImageCache,
-) -> Vec<u8> {
-    let mut canvas = Canvas::new(width, height);
-    let vp = DrawViewport::for_export(scene, width, height);
+    cache: &ImageCache,
+) {
+    canvas.clear();
+    let vp = DrawViewport::for_export(scene, canvas.width, canvas.height);
     let cmds = build_scene_draw_list(scene, time_sec, &vp);
 
     for cmd in &cmds {
         match cmd {
             DrawCmd::VerticalGradient { top, bottom } => canvas.fill_vertical_gradient(*top, *bottom),
             DrawCmd::BackgroundCover { path } => {
-                if let Some(img) = cache.get_or_load(path) {
+                if let Some(img) = cache.get(path) {
                     canvas.blit_bg_cover(img);
                 }
             }
@@ -560,7 +598,7 @@ pub fn render_frame_rgba_cached(
                 }
             }
             DrawCmd::SpriteQuad { path, corners, opacity } => {
-                if let Some(img) = cache.get_or_load(path) {
+                if let Some(img) = cache.get(path) {
                     canvas.blit_sprite_quad(img, corners, *opacity);
                 }
             }
@@ -569,8 +607,6 @@ pub fn render_frame_rgba_cached(
             }
         }
     }
-
-    canvas.pixels
 }
 
 /// Evaluates per-character animation clips onto all matching characters in `scene` at time `t`.
@@ -654,15 +690,43 @@ pub fn export_mp4_multi(
         .take()
         .ok_or_else(|| "Could not open ffmpeg stdin".to_string())?;
 
-    let mut cache = ImageCache::default();
-    let mut frame_scene = scene.clone();
-    for frame_idx in 0..total_frames {
-        let t = frame_idx as f32 / fps as f32;
-        apply_character_clips(&mut frame_scene, character_clips, t);
-        let rgba = render_frame_rgba_cached(&frame_scene, w, h, t, &mut cache);
-        stdin
-            .write_all(&rgba)
-            .map_err(|e| format!("Failed writing frame {frame_idx} to ffmpeg: {e}"))?;
+    // Preload all referenced PNG/JPG images once into an immutable Arc<ImageCache>
+    // so every worker thread reads them with zero copies and zero locking!
+    let mut raw_cache = ImageCache::default();
+    raw_cache.preload_scene(scene);
+    let cache = Arc::new(raw_cache);
+
+    let workers = default_worker_count();
+    let mut canvases: Vec<Canvas> = (0..workers).map(|_| Canvas::new(w, h)).collect();
+    let mut batch_start = 0usize;
+
+    while batch_start < total_frames {
+        let batch_len = (total_frames - batch_start).min(workers);
+        let active_canvases = &mut canvases[..batch_len];
+        let cache_ref = Arc::clone(&cache);
+
+        std::thread::scope(|s| {
+            for (offset, canvas) in active_canvases.iter_mut().enumerate() {
+                let frame_idx = batch_start + offset;
+                let t = frame_idx as f32 / fps as f32;
+                let c_ref = &cache_ref;
+
+                s.spawn(move || {
+                    let mut frame_scene = scene.clone();
+                    apply_character_clips(&mut frame_scene, character_clips, t);
+                    render_frame_into(canvas, &frame_scene, t, c_ref);
+                });
+            }
+        });
+
+        // Write rendered frames in exact sequential order into ffmpeg stdin
+        for (offset, canvas) in active_canvases.iter().enumerate() {
+            let frame_idx = batch_start + offset;
+            stdin
+                .write_all(canvas.as_bytes())
+                .map_err(|e| format!("Failed writing frame {frame_idx} to ffmpeg: {e}"))?;
+        }
+        batch_start += batch_len;
     }
 
     drop(stdin);

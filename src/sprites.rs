@@ -3,13 +3,29 @@ use std::path::Path;
 
 use image::RgbaImage;
 
-/// Lightweight in-memory decoded image cache shared between the editor and headless exporter.
+use crate::model::Scene;
+
+/// Lightweight in-memory decoded image cache.
+/// Can be preloaded once via `preload_scene` and shared across worker threads via `Arc<ImageCache>`
+/// with zero locks and zero image copies!
 #[derive(Default)]
 pub struct ImageCache {
     decoded: HashMap<String, Option<RgbaImage>>,
 }
 
 impl ImageCache {
+    /// Preloads all unique image paths referenced by a scene (background + sprites).
+    pub fn preload_scene(&mut self, scene: &Scene) {
+        if let Some(ref bg) = scene.bg_image_path {
+            let _ = self.get_or_load(bg);
+        }
+        for sp in &scene.sprites {
+            if sp.visible {
+                let _ = self.get_or_load(&sp.path);
+            }
+        }
+    }
+
     pub fn get_or_load(&mut self, path: &str) -> Option<&RgbaImage> {
         let key = path.trim().to_string();
         if key.is_empty() {
@@ -20,6 +36,11 @@ impl ImageCache {
             self.decoded.insert(key.clone(), loaded);
         }
         self.decoded.get(&key).and_then(|o| o.as_ref())
+    }
+
+    /// Thread-safe read-only lookup for preloaded images shared via `Arc<ImageCache>`.
+    pub fn get(&self, path: &str) -> Option<&RgbaImage> {
+        self.decoded.get(path.trim()).and_then(|o| o.as_ref())
     }
 
     #[allow(dead_code)]

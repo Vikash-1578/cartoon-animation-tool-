@@ -8,7 +8,7 @@ use crate::model::{
     preset_chintu, preset_dada, preset_meera, preset_raju, preset_ramesh, preset_sita, ColorRgba,
     Expression, HairStyle, MouthShape, OutfitKind, Prop, PropKind, SpriteLayer, Vec2f,
 };
-use crate::story::demo_jungle_dhaba_story;
+use crate::demos::demo_jungle_dhaba_story;
 
 use super::{CartoonApp, LeftTab, RightTab};
 

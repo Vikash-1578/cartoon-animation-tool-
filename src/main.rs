@@ -1,4 +1,5 @@
 mod anim;
+mod demos;
 mod draw_list;
 mod export;
 mod history;
@@ -21,7 +22,8 @@ use export::{export_mp4, export_mp4_multi, ExportConfig};
 use lipsync::generate_text_lipsync;
 use model::{demo_scene, preset_meera, Vec2f};
 use project::{load_project, save_project, ProjectFile};
-use story::{demo_jungle_dhaba_story, export_story_mp4, StoryFile};
+use demos::demo_jungle_dhaba_story;
+use story::{export_story_mp4, StoryFile};
 use ui::CartoonApp;
 
 fn resolve_render_clips(project: &ProjectFile) -> (BTreeMap<u32, AnimationClip>, f32) {
