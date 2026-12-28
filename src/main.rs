@@ -10,6 +10,7 @@ mod history;
 mod lipsync;
 mod mesh2d;
 mod model;
+mod portable;
 mod project;
 mod recovery;
 mod renderer;
@@ -74,6 +75,22 @@ fn main() -> eframe::Result<()> {
     let audio_policy_override = parse_audio_policy(arg_value(&args, "--audio-policy"));
     let unicode_font_override = arg_value(&args, "--unicode-font").map(PathBuf::from);
     let verify_json_out = arg_value(&args, "--verify-json").map(PathBuf::from);
+
+    if let Some(src) = arg_value(&args, "--package") {
+        let result = arg_value(&args, "--out")
+            .ok_or_else(|| "Supply --out NEW_FOLDER".to_string())
+            .and_then(|out| {
+                portable::package(std::path::Path::new(&src), std::path::Path::new(&out))
+            });
+        match result {
+            Ok(path) => println!("Packaged {}", path.display()),
+            Err(e) => {
+                eprintln!("{e}");
+                std::process::exit(1);
+            }
+        }
+        return Ok(());
+    }
 
     if let Some(fixture_name) = arg_value(&args, "--generate-fixture") {
         let out_dir = arg_value(&args, "--out")

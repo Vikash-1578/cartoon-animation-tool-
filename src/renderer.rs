@@ -32,22 +32,27 @@ fn to_stroke(s: Option<(f32, ColorRgba)>) -> Stroke {
 /// Lightweight GPU texture cache for live viewport rendering of user-imported PNG/JPG images.
 #[derive(Default)]
 pub struct TextureCache {
+    project_dir: Option<std::path::PathBuf>,
     textures: HashMap<String, Option<TextureHandle>>,
 }
 
 impl TextureCache {
-    pub fn get_or_load_from(
-        &mut self,
-        ctx: &egui::Context,
-        path: &str,
-        project_dir: Option<&std::path::Path>,
-    ) -> Option<&TextureHandle> {
+    pub fn set_project(&mut self, path: Option<&std::path::Path>) {
+        self.textures.clear();
+        self.project_dir = path.and_then(|p| p.parent()).map(Into::into);
+    }
+
+    pub fn resolve(&self, path: &str) -> std::path::PathBuf {
+        crate::assets::resolve_asset_path(path, self.project_dir.as_deref())
+    }
+
+    pub fn get_or_load(&mut self, ctx: &egui::Context, path: &str) -> Option<&TextureHandle> {
         let key = path.trim().to_string();
         if key.is_empty() {
             return None;
         }
         if !self.textures.contains_key(&key) {
-            let resolved = crate::assets::resolve_asset_path(&key, project_dir);
+            let resolved = self.resolve(&key);
             let handle = load_rgba_image(&resolved).ok().map(|rgba| {
                 let size = [rgba.width() as usize, rgba.height() as usize];
                 let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
@@ -56,10 +61,6 @@ impl TextureCache {
             self.textures.insert(key.clone(), handle);
         }
         self.textures.get(&key).and_then(|o| o.as_ref())
-    }
-
-    pub fn get_or_load(&mut self, ctx: &egui::Context, path: &str) -> Option<&TextureHandle> {
-        self.get_or_load_from(ctx, path, None)
     }
 
     pub fn invalidate(&mut self, path: &str) {
@@ -78,7 +79,7 @@ impl TextureCache {
 
     pub fn preload_mesh_sprites(&mut self, ctx: &egui::Context, scene: &Scene) {
         for sp in &scene.sprites {
-            if sp.visible && sp.mesh.is_some() {
+            if sp.visible {
                 let _ = self.get_or_load(ctx, &sp.path);
             }
         }

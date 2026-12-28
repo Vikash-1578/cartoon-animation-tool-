@@ -57,3 +57,19 @@ Vertical YouTube Shorts / Reels (`9:16`):
 ```powershell
 cargo test
 ```
+
+## Media and recovery
+
+Open a project from any working directory. Preview and export resolve image paths relative to the project. Save As keeps references pointing to the original assets, including paths inside undo history. Moving just the JSON does not move those assets.
+
+For an independent copy, use a new destination directory and move the resulting folder as a unit.
+
+```powershell
+cargo run --release --locked -- --generate-fixture robu --out robu
+cargo run --release --locked -- --package robu/robu.cartoon.json --out portable-robu
+cargo run --release --locked -- --render portable-robu/project.cartoon.json --out robu.mp4 --fps 24
+```
+
+Package copies referenced backgrounds, sprites, mesh textures and WAV tracks. Check the input project and referenced files before sharing. Missing media blocks packaging. Existing destinations are never merged.
+
+Each editor session owns a separate recovery snapshot. A local file lock keeps live snapshots out of other recovery lists and is released by the OS on exit. This protects recovery snapshots, not concurrent edits of the same original project file. Use Rust 1.89 or newer for standard-library file locking.

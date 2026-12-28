@@ -177,6 +177,45 @@ pub fn write_recovery_snapshot(
     Ok(snap_path)
 }
 
+/// A separate lock survives snapshot replacement. The OS releases it on crash.
+#[derive(Debug)]
+pub struct Lease {
+    file: fs::File,
+    path: PathBuf,
+}
+impl Lease {
+    pub fn claim(dir: &Path, id: &str) -> Result<Self, String> {
+        if id.is_empty()
+            || !id
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        {
+            return Err("Invalid recovery identity".into());
+        }
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        let path = dir.join(format!("{id}.lock"));
+        let file = fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&path)
+            .map_err(|e| e.to_string())?;
+        file.try_lock()
+            .map_err(|e| format!("Recovery already in use: {e}"))?;
+        Ok(Self { file, path })
+    }
+}
+impl Drop for Lease {
+    fn drop(&mut self) {
+        // IDs are per session. Keep an abandoned snapshot's lock for discovery.
+        if !self.path.with_extension("meta.json").exists() {
+            let _ = fs::remove_file(&self.path);
+        }
+        let _ = self.file.unlock();
+    }
+}
+
 /// Removes recovery snapshot & metadata for a document (called after explicit save or discard).
 pub fn clear_recovery(recovery_dir: &Path, doc_id: &str) {
     let snap = recovery_dir.join(format!("{doc_id}.snapshot.json"));
@@ -235,6 +274,15 @@ pub fn discover_recoveries(
             continue;
         }
 
+        if name != format!("{}.meta.json", meta.doc_id)
+            || meta.snapshot_file != format!("{}.snapshot.json", meta.doc_id)
+        {
+            warnings.push(format!("Inconsistent recovery files for {name}"));
+            continue;
+        }
+        let Ok(_lease) = Lease::claim(recovery_dir, &meta.doc_id) else {
+            continue;
+        };
         let snap_path = recovery_dir.join(&meta.snapshot_file);
         if !snap_path.is_file() {
             warnings.push(format!(

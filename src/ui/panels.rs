@@ -950,7 +950,7 @@ impl CartoonApp {
             match (sprite_snap, ch_snap) {
                 (Some(sp_snap), Some(ch)) => {
                     let size_opt = self.tex_cache.size_of(&sp_snap.path).or_else(|| {
-                        load_rgba_image(std::path::Path::new(sp_snap.path.trim()))
+                        load_rgba_image(&self.tex_cache.resolve(&sp_snap.path))
                             .ok()
                             .map(|img| (img.width() as f32, img.height() as f32))
                     });
@@ -1206,7 +1206,7 @@ impl CartoonApp {
         ui.label("2. WAV Audio Auto Lip-Sync");
         ui.add(egui::TextEdit::singleline(&mut self.wav_path_input).hint_text("C:\\voice.wav"));
         if ui.button("Analyze WAV & Sync").clicked() {
-            let p = PathBuf::from(self.wav_path_input.trim());
+            let p = self.tex_cache.resolve(&self.wav_path_input);
             match analyze_wav_lipsync(&p, self.fps) {
                 Ok((events, dur)) => {
                     let count = events.len();

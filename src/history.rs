@@ -487,6 +487,35 @@ impl History {
         self.current_state
     }
 
+    pub fn rebase_paths(&mut self, from: &std::path::Path, to: &std::path::Path) {
+        let fix = |p: &mut String| crate::portable::rebase(p, from, to);
+        for e in self.undo_stack.iter_mut().chain(&mut self.redo_stack) {
+            match &mut e.action {
+                EditAction::AddSprite { sprite } | EditAction::DeleteSprite { sprite, .. } => {
+                    fix(&mut sprite.path)
+                }
+                EditAction::ScenePlace {
+                    before_bg,
+                    after_bg,
+                    ..
+                } => {
+                    for path in before_bg.iter_mut().chain(after_bg) {
+                        fix(path)
+                    }
+                }
+                EditAction::DeleteCharacter {
+                    removed_clip: Some(c),
+                    ..
+                } => {
+                    if let Some(a) = &mut c.audio_path {
+                        fix(a)
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+
     pub fn push(&mut self, action: EditAction) {
         self.redo_stack.clear();
         let before_state = self.current_state;

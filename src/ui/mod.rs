@@ -162,6 +162,7 @@ pub struct CartoonApp {
     pub(super) pending_save_as_overwrite: Option<PathBuf>,
     pub(super) show_save_as_modal: bool,
     pub(super) after_save_as_action: Option<PendingProjectAction>,
+    recovery_lease: Option<crate::recovery::Lease>,
     pub(super) recovery_dir: PathBuf,
     pub(super) recovery_candidates: Vec<RecoveryCandidate>,
     pub(super) export_cancel: Arc<std::sync::atomic::AtomicBool>,
@@ -248,6 +249,7 @@ impl Default for CartoonApp {
             pending_save_as_overwrite: None,
             show_save_as_modal: false,
             after_save_as_action: None,
+            recovery_lease: None,
             recovery_dir: rec_dir,
             recovery_candidates,
             export_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
@@ -274,6 +276,9 @@ impl eframe::App for CartoonApp {
         self.handle_shortcuts(ctx);
         self.handle_close_guard(ctx);
         self.maybe_autosave();
+        if self.dirty {
+            ctx.request_repaint_after(std::time::Duration::from_secs(1));
+        }
         self.advance_playback(ctx);
 
         self.top_bar(ctx);
@@ -318,6 +323,15 @@ impl CartoonApp {
                 self.duration,
             );
             let display = self.display_doc_name();
+            if self.recovery_lease.is_none() {
+                match crate::recovery::Lease::claim(&self.recovery_dir, &self.doc_id) {
+                    Ok(lease) => self.recovery_lease = Some(lease),
+                    Err(e) => {
+                        self.status_msg = Some((format!("Autosave unavailable: {e}"), true));
+                        return;
+                    }
+                }
+            }
             match write_recovery_snapshot(
                 &self.recovery_dir,
                 &self.doc_id,
@@ -355,6 +369,7 @@ impl CartoonApp {
         self.last_autosaved_state = (self.saved_state_id, 0);
         self.dirty = false;
         clear_recovery(&self.recovery_dir, &self.doc_id);
+        self.recovery_lease = None;
     }
 
     pub(super) fn mark_direct_dirty(&mut self) {
@@ -412,10 +427,30 @@ impl CartoonApp {
             self.active_char_id,
             self.duration,
         );
+        let mut project = project;
+        let cwd = std::env::current_dir().map_err(|e| e.to_string())?;
+        let target = cwd.join(target);
+        let from = self
+            .current_project_path
+            .as_deref()
+            .and_then(|p| p.parent())
+            .map(|p| cwd.join(p))
+            .unwrap_or(cwd);
+        let to = target.parent().ok_or("Missing destination directory")?;
+        crate::portable::paths(&mut project, |path| {
+            crate::portable::rebase(path, &from, to);
+            Ok(())
+        })?;
         crate::project::save_project(&target, &project)?;
+        self.history.rebase_paths(&from, to);
+        self.scene = project.scene;
+        self.clips = project.character_clips;
+        self.bg_path_input = self.scene.bg_image_path.clone().unwrap_or_default();
+        crate::portable::rebase(&mut self.wav_path_input, &from, to);
+        self.tex_cache.set_project(Some(&target));
         // Clear old recovery identity before switching to the new saved identity
         clear_recovery(&self.recovery_dir, &self.doc_id);
-        self.doc_id = doc_id_for_path(&target);
+        self.doc_id = format!("{}-{}", doc_id_for_path(&target), new_doc_id());
         self.current_project_path = Some(target.clone());
         self.save_as_path_input = target.to_string_lossy().to_string();
         self.mark_saved();
@@ -440,7 +475,14 @@ impl CartoonApp {
         ctx: &egui::Context,
         action: PendingProjectAction,
     ) {
-        if self.apply_project_action(action) {
+        let previous = self.doc_id.clone();
+        let close = self.apply_project_action(action);
+        // Invalid loads leave the original document and its recovery untouched.
+        if close || self.doc_id != previous {
+            clear_recovery(&self.recovery_dir, &previous);
+            self.recovery_lease = None;
+        }
+        if close {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
         }
     }
@@ -461,6 +503,7 @@ impl CartoonApp {
                 self.zoom = 1.0;
                 self.history.clear();
                 self.current_project_path = None;
+                self.tex_cache.set_project(None);
                 self.doc_id = new_doc_id();
                 self.mark_saved();
                 self.status_msg = Some((
@@ -484,8 +527,9 @@ impl CartoonApp {
                         }
                         self.bg_path_input = self.scene.bg_image_path.clone().unwrap_or_default();
                         self.current_project_path = Some(path.clone());
+                        self.tex_cache.set_project(Some(&path));
                         self.save_as_path_input = path.to_string_lossy().to_string();
-                        self.doc_id = doc_id_for_path(&path);
+                        self.doc_id = format!("{}-{}", doc_id_for_path(&path), new_doc_id());
                         self.history.clear();
                         self.mark_saved();
                         let total_keys: usize =
@@ -516,6 +560,7 @@ impl CartoonApp {
                     self.history.clear();
                     // Demo is loaded as an independent untitled document so saving never overwrites prior project!
                     self.current_project_path = None;
+                    self.tex_cache.set_project(None);
                     self.doc_id = new_doc_id();
                     self.mark_saved();
                     self.status_msg = Some((
@@ -591,7 +636,11 @@ impl CartoonApp {
                     "cancel" => self.recovery_candidates.clear(),
                     "discard" => {
                         let cand = self.recovery_candidates.remove(idx);
-                        clear_recovery(&self.recovery_dir, &cand.meta.doc_id);
+                        if let Ok(_guard) =
+                            crate::recovery::Lease::claim(&self.recovery_dir, &cand.meta.doc_id)
+                        {
+                            clear_recovery(&self.recovery_dir, &cand.meta.doc_id);
+                        }
                     }
                     "orig" => {
                         let cand = self.recovery_candidates.remove(idx);
@@ -604,6 +653,12 @@ impl CartoonApp {
                     }
                     "recover" => {
                         let cand = self.recovery_candidates.remove(idx);
+                        let Ok(lease) =
+                            crate::recovery::Lease::claim(&self.recovery_dir, &cand.meta.doc_id)
+                        else {
+                            self.status_msg = Some(("Recovery already in use".into(), true));
+                            return;
+                        };
                         match crate::project::load_project(&cand.snapshot_path) {
                             Ok(proj) => {
                                 self.duration = proj.max_duration();
@@ -613,9 +668,12 @@ impl CartoonApp {
                                     self.active_char_id = first.id;
                                     self.selected_bone = first.bones.first().map(|b| b.id);
                                 }
+                                self.recovery_lease = Some(lease);
                                 self.doc_id = cand.meta.doc_id.clone();
                                 self.current_project_path =
                                     cand.meta.original_path.clone().map(PathBuf::from);
+                                self.tex_cache
+                                    .set_project(self.current_project_path.as_deref());
                                 if let Some(ref orig) = cand.meta.original_path {
                                     self.save_as_path_input = orig.clone();
                                 }
@@ -993,6 +1051,39 @@ mod tests {
     }
 
     #[test]
+    fn robu_preview_save_as_and_session_isolation() {
+        let root = std::env::temp_dir().join(new_doc_id());
+        let src = crate::fixtures::generate_robu_fixture(&root.join("robu")).unwrap();
+        let mut app = isolated_app(root.join("recovery"));
+        let mut other = isolated_app(root.join("recovery"));
+        for editor in [&mut app, &mut other] {
+            editor.apply_project_action(PendingProjectAction::LoadProject(src.clone()));
+            editor.mark_direct_dirty();
+            editor.last_autosave = Instant::now() - std::time::Duration::from_secs(60);
+            editor.maybe_autosave();
+        }
+        assert_ne!(app.doc_id, other.doc_id);
+        assert!(discover_recoveries(&app.recovery_dir, u32::MAX)
+            .0
+            .is_empty());
+        drop(other);
+        assert_eq!(discover_recoveries(&app.recovery_dir, u32::MAX).0.len(), 1);
+        let ctx = egui::Context::default();
+        for sp in &app.scene.sprites {
+            assert!(app.tex_cache.get_or_load(&ctx, &sp.path).is_some());
+        }
+        let dest = root.join("copy/project.cartoon.json");
+        app.perform_save_as(dest.clone(), false).unwrap();
+        let loaded = load_project(&dest).unwrap();
+        for sp in loaded.scene.sprites {
+            assert!(dest.parent().unwrap().join(&sp.path).is_file());
+            assert!(app.tex_cache.get_or_load(&ctx, &sp.path).is_some());
+        }
+        assert_eq!(discover_recoveries(&app.recovery_dir, u32::MAX).0.len(), 1);
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
     fn overwrite_protection_matrix_preserves_project_files() {
         let dir = std::env::temp_dir().join("cm_overwrite_matrix_test");
         let _ = fs::remove_dir_all(&dir);
@@ -1142,6 +1233,10 @@ mod tests {
         app.last_autosave = Instant::now() - std::time::Duration::from_secs(60);
         app.maybe_autosave();
         assert!(app.dirty, "Autosave must never mark explicit project clean");
+        assert!(discover_recoveries(&app.recovery_dir, u32::MAX)
+            .0
+            .is_empty());
+        app.recovery_lease = None; // Simulate the writer exiting before a restart.
         let (found, _) = discover_recoveries(&app.recovery_dir, u32::MAX);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].meta.doc_id, app.doc_id);
