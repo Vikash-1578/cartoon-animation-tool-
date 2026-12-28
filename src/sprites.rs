@@ -3,39 +3,69 @@ use std::path::Path;
 
 use image::RgbaImage;
 
+use crate::assets::resolve_asset_path;
 use crate::model::Scene;
 
 /// Lightweight in-memory decoded image cache.
-/// Can be preloaded once via `preload_scene` and shared across worker threads via `Arc<ImageCache>`
-/// with zero locks and zero image copies!
+/// Can be preloaded once via `preload_scene` / `preload_scene_from` and shared across worker threads
+/// via `Arc<ImageCache>` with zero locks and zero image copies!
 #[derive(Default)]
 pub struct ImageCache {
     decoded: HashMap<String, Option<RgbaImage>>,
+    errors: HashMap<String, String>,
 }
 
 impl ImageCache {
     /// Preloads all unique image paths referenced by a scene (background + sprites).
     pub fn preload_scene(&mut self, scene: &Scene) {
+        self.preload_scene_from(scene, None);
+    }
+
+    /// Preloads all unique image paths resolving relative paths against `project_dir`.
+    pub fn preload_scene_from(&mut self, scene: &Scene, project_dir: Option<&Path>) {
         if let Some(ref bg) = scene.bg_image_path {
-            let _ = self.get_or_load(bg);
+            let _ = self.get_or_load_from(bg, project_dir);
         }
         for sp in &scene.sprites {
             if sp.visible {
-                let _ = self.get_or_load(&sp.path);
+                let _ = self.get_or_load_from(&sp.path, project_dir);
             }
         }
     }
 
+    #[allow(dead_code)]
     pub fn get_or_load(&mut self, path: &str) -> Option<&RgbaImage> {
+        self.get_or_load_from(path, None)
+    }
+
+    pub fn get_or_load_from(
+        &mut self,
+        path: &str,
+        project_dir: Option<&Path>,
+    ) -> Option<&RgbaImage> {
         let key = path.trim().to_string();
         if key.is_empty() {
             return None;
         }
         if !self.decoded.contains_key(&key) {
-            let loaded = load_rgba_image(Path::new(&key)).ok();
-            self.decoded.insert(key.clone(), loaded);
+            let resolved = resolve_asset_path(&key, project_dir);
+            match load_rgba_image(&resolved) {
+                Ok(img) => {
+                    self.decoded.insert(key.clone(), Some(img));
+                }
+                Err(e) => {
+                    self.errors.insert(key.clone(), e);
+                    self.decoded.insert(key.clone(), None);
+                }
+            }
         }
         self.decoded.get(&key).and_then(|o| o.as_ref())
+    }
+
+    /// Returns any decode/IO errors captured during preloading.
+    #[allow(dead_code)]
+    pub fn errors(&self) -> &HashMap<String, String> {
+        &self.errors
     }
 
     /// Thread-safe read-only lookup for preloaded images shared via `Arc<ImageCache>`.
@@ -45,18 +75,22 @@ impl ImageCache {
 
     #[allow(dead_code)]
     pub fn invalidate(&mut self, path: &str) {
-        self.decoded.remove(path.trim());
+        let k = path.trim();
+        self.decoded.remove(k);
+        self.errors.remove(k);
     }
 
     #[allow(dead_code)]
     pub fn clear(&mut self) {
         self.decoded.clear();
+        self.errors.clear();
     }
 }
 
 /// Decodes a PNG or JPEG file from disk into straight RGBA8 pixels.
 pub fn load_rgba_image(path: &Path) -> Result<RgbaImage, String> {
-    let img = image::open(path).map_err(|e| format!("Could not open image {}: {e}", path.display()))?;
+    let img =
+        image::open(path).map_err(|e| format!("Could not open image {}: {e}", path.display()))?;
     Ok(img.to_rgba8())
 }
 
