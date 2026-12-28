@@ -11,12 +11,14 @@ use crate::anim::{
 use crate::export::{export_mp4, ExportConfig};
 use crate::lipsync::{analyze_wav_lipsync, generate_text_lipsync};
 use crate::model::{
-    demo_scene, preset_chintu, preset_meera, preset_raju, ColorRgba, HairStyle, MouthShape,
-    PlaceKind, Prop, PropKind, Scene, Vec2f,
+    demo_scene, preset_chintu, preset_dada, preset_meera, preset_raju, preset_ramesh, preset_sita,
+    ColorRgba, Expression, HairStyle, MouthShape, OutfitKind, PlaceKind, Prop, PropKind, Scene,
+    Vec2f,
 };
 use crate::project::{load_project, save_project, ProjectFile};
 use crate::renderer::{draw_scene, hit_test_bone, hit_test_ik_handle, ViewTransform};
 use crate::rig::{solve_fk, solve_two_bone_ik, DEFAULT_IK_CHAINS};
+use crate::story::demo_jungle_dhaba_story;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum LeftTab {
@@ -429,6 +431,42 @@ impl CartoonApp {
                     self.active_char_id = id;
                 }
             });
+            ui.horizontal(|ui| {
+                if ui.small_button("+ Ramesh").clicked() {
+                    let id = self.scene.next_character_id();
+                    self.scene.characters.push(preset_ramesh(id, Vec2f::new(-20.0, 46.0)));
+                    self.active_char_id = id;
+                }
+                if ui.small_button("+ Sita").clicked() {
+                    let id = self.scene.next_character_id();
+                    let mut s = preset_sita(id, Vec2f::new(150.0, 52.0));
+                    s.flip_x = true;
+                    s.scale = 0.92;
+                    self.scene.characters.push(s);
+                    self.active_char_id = id;
+                }
+                if ui.small_button("+ Dada").clicked() {
+                    let id = self.scene.next_character_id();
+                    let mut d = preset_dada(id, Vec2f::new(260.0, 56.0));
+                    d.flip_x = true;
+                    d.scale = 0.88;
+                    self.scene.characters.push(d);
+                    self.active_char_id = id;
+                }
+            });
+            if ui.button("Load Jungle Dhaba Scene").clicked() {
+                let st = demo_jungle_dhaba_story();
+                if let Some(shot) = st.shots.into_iter().next() {
+                    self.playing = false;
+                    self.scene = shot.scene;
+                    self.active_char_id = self.scene.characters.first().map(|c| c.id).unwrap_or(1);
+                    if let Some(c) = shot.character_clips.get(&self.active_char_id) {
+                        self.clip = c.clone();
+                    }
+                    self.current_time = 0.0;
+                    self.status_msg = Some(("Loaded Jungle Dhaba story scene!".into(), false));
+                }
+            }
 
             ui.add_space(10.0);
             ui.separator();
@@ -447,6 +485,10 @@ impl CartoonApp {
                     let color = match self.new_prop_kind {
                         PropKind::Tree | PropKind::Bush => ColorRgba::rgb(72, 168, 76),
                         PropKind::House => ColorRgba::rgb(206, 78, 66),
+                        PropKind::Hut => ColorRgba::rgb(214, 174, 102),
+                        PropKind::Chulha => ColorRgba::rgb(142, 92, 58),
+                        PropKind::ClayPot => ColorRgba::rgb(172, 86, 46),
+                        PropKind::Signboard => ColorRgba::rgb(186, 134, 78),
                         PropKind::Balloon => ColorRgba::rgb(242, 88, 128),
                         PropKind::Bench => ColorRgba::rgb(148, 98, 56),
                         PropKind::LampPost => ColorRgba::rgb(255, 232, 140),
@@ -651,7 +693,32 @@ impl CartoonApp {
 
             ui.add_space(8.0);
             ui.separator();
-            ui.strong("Appearance");
+            ui.strong("Appearance & Story Style");
+            ui.horizontal(|ui| {
+                ui.label("Mood:");
+                egui::ComboBox::from_id_salt("expr_style_sel")
+                    .selected_text(ch.expression.label())
+                    .show_ui(ui, |ui| {
+                        for &ex in Expression::ALL {
+                            ui.selectable_value(&mut ch.expression, ex, ex.label());
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.label("Outfit:");
+                egui::ComboBox::from_id_salt("outfit_style_sel")
+                    .selected_text(ch.outfit.label())
+                    .show_ui(ui, |ui| {
+                        for &o in OutfitKind::ALL {
+                            ui.selectable_value(&mut ch.outfit, o, o.label());
+                        }
+                    });
+            });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut ch.has_mustache, "Mustache");
+                ui.checkbox(&mut ch.has_beard, "Beard");
+                ui.checkbox(&mut ch.has_bindi, "Bindi");
+            });
             ui.horizontal(|ui| {
                 ui.label("Hair:");
                 egui::ComboBox::from_id_salt("hair_style_sel")

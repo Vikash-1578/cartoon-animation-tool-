@@ -6,7 +6,9 @@ mod model;
 mod project;
 mod renderer;
 mod rig;
+mod story;
 
+use std::fs;
 use std::path::PathBuf;
 
 use anim::{demo_talk_clip, demo_wave_clip};
@@ -16,9 +18,75 @@ use export::{export_mp4, ExportConfig};
 use lipsync::generate_text_lipsync;
 use model::{demo_scene, preset_meera, Vec2f};
 use project::{load_project, save_project, ProjectFile};
+use story::{demo_jungle_dhaba_story, export_story_mp4, StoryFile};
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+
+    if args.iter().any(|a| a == "--demo-story") {
+        let out_path = arg_value(&args, "--out")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("jungle_dhaba_demo.mp4"));
+        let width = arg_value(&args, "--width").and_then(|s| s.parse().ok()).unwrap_or(1280);
+        let height = arg_value(&args, "--height").and_then(|s| s.parse().ok()).unwrap_or(720);
+        let fps = arg_value(&args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(30);
+
+        let story = demo_jungle_dhaba_story();
+        println!(
+            "Rendering multi-shot story '{}' ({} shots, {:.1}s) -> {} ({}x{} @ {}fps)...",
+            story.title,
+            story.shots.len(),
+            story.total_duration(),
+            out_path.display(),
+            width,
+            height,
+            fps
+        );
+        match export_story_mp4(&story, &out_path, &ExportConfig { width, height, fps }) {
+            Ok(frames) => {
+                println!("Done! Rendered {} frames to {}", frames, out_path.display());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Story export failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
+
+    if let Some(story_path) = arg_value(&args, "--story") {
+        let out_path = arg_value(&args, "--out")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("story_output.mp4"));
+        let width = arg_value(&args, "--width").and_then(|s| s.parse().ok()).unwrap_or(1280);
+        let height = arg_value(&args, "--height").and_then(|s| s.parse().ok()).unwrap_or(720);
+        let fps = arg_value(&args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(30);
+
+        let text = match fs::read_to_string(&story_path) {
+            Ok(t) => t,
+            Err(e) => {
+                eprintln!("Failed to read story {story_path}: {e}");
+                std::process::exit(1);
+            }
+        };
+        let story: StoryFile = match serde_json::from_str(&text) {
+            Ok(s) => s,
+            Err(e) => {
+                eprintln!("Failed to parse story JSON: {e}");
+                std::process::exit(1);
+            }
+        };
+        match export_story_mp4(&story, &out_path, &ExportConfig { width, height, fps }) {
+            Ok(frames) => {
+                println!("Done! Rendered {} frames to {}", frames, out_path.display());
+                return Ok(());
+            }
+            Err(e) => {
+                eprintln!("Story export failed: {e}");
+                std::process::exit(1);
+            }
+        }
+    }
 
     if args.iter().any(|a| a == "--demo-video") {
         let out_path = arg_value(&args, "--out")
@@ -44,7 +112,6 @@ fn main() -> eframe::Result<()> {
         let mut clip = demo_wave_clip(&scene.characters[0]);
         clip.mouth_events = generate_text_lipsync("Namaste dosto! Aaj hum cartoon banate hain!", 0.2, 2.5);
 
-        // Save companion project JSON too so user can open and edit it in the studio!
         let proj = ProjectFile::new(scene.clone(), clip.clone());
         let _ = save_project(&PathBuf::from("demo_scene.cartoon.json"), &proj);
 

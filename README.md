@@ -26,6 +26,16 @@ cargo run --release
 ```
 
 ## Export Video via CLI
+Render the multi-shot **Jungle Dhaba** Hindi Kahani demo (2 shots, camera zoom/pan, animated fire & rising steam, lip-sync):
+```powershell
+.\target\release\cartoon-maker.exe --demo-story --out jungle_dhaba_demo.mp4 --width 1280 --height 720 --fps 30
+```
+
+Render any lightweight multi-shot `.story.json` file:
+```powershell
+.\target\release\cartoon-maker.exe --story my_story.story.json --out full_kahani.mp4 --width 1280 --height 720 --fps 30
+```
+
 Render the built-in showcase demo (`Chintu` & `Meera`):
 ```powershell
 .\target\release\cartoon-maker.exe --demo-video --out demo_cartoon.mp4 --width 1280 --height 720 --fps 30

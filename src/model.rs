@@ -85,6 +85,63 @@ impl MouthShape {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum Expression {
+    #[default]
+    Normal,
+    Happy,
+    Surprised,
+    Angry,
+    Sad,
+}
+
+impl Expression {
+    pub const ALL: &'static [Expression] = &[
+        Expression::Normal,
+        Expression::Happy,
+        Expression::Surprised,
+        Expression::Angry,
+        Expression::Sad,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Expression::Normal => "Normal",
+            Expression::Happy => "Happy",
+            Expression::Surprised => "Surprised",
+            Expression::Angry => "Angry",
+            Expression::Sad => "Sad",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum OutfitKind {
+    #[default]
+    Casual,
+    KurtaDhoti,
+    Saree,
+    ElderShawl,
+}
+
+impl OutfitKind {
+    pub const ALL: &'static [OutfitKind] = &[
+        OutfitKind::Casual,
+        OutfitKind::KurtaDhoti,
+        OutfitKind::Saree,
+        OutfitKind::ElderShawl,
+    ];
+
+    pub fn label(self) -> &'static str {
+        match self {
+            OutfitKind::Casual => "Casual",
+            OutfitKind::KurtaDhoti => "Kurta Dhoti",
+            OutfitKind::Saree => "Saree",
+            OutfitKind::ElderShawl => "Elder + Shawl",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
 pub enum HairStyle {
     #[default]
     ShortCap,
@@ -92,6 +149,7 @@ pub enum HairStyle {
     Ponytail,
     Curly,
     Cap,
+    Bun,
 }
 
 impl HairStyle {
@@ -101,6 +159,7 @@ impl HairStyle {
         HairStyle::Ponytail,
         HairStyle::Curly,
         HairStyle::Cap,
+        HairStyle::Bun,
     ];
 
     pub fn label(self) -> &'static str {
@@ -110,6 +169,7 @@ impl HairStyle {
             HairStyle::Ponytail => "Ponytail",
             HairStyle::Curly => "Curly",
             HairStyle::Cap => "Sport Cap",
+            HairStyle::Bun => "Hair Bun",
         }
     }
 }
@@ -118,6 +178,7 @@ impl HairStyle {
 pub enum PlaceKind {
     #[default]
     SunnyPark,
+    JungleVillage,
     SunsetCity,
     NightForest,
     Classroom,
@@ -127,6 +188,7 @@ pub enum PlaceKind {
 impl PlaceKind {
     pub const ALL: &'static [PlaceKind] = &[
         PlaceKind::SunnyPark,
+        PlaceKind::JungleVillage,
         PlaceKind::SunsetCity,
         PlaceKind::NightForest,
         PlaceKind::Classroom,
@@ -136,6 +198,7 @@ impl PlaceKind {
     pub fn label(self) -> &'static str {
         match self {
             PlaceKind::SunnyPark => "Sunny Park",
+            PlaceKind::JungleVillage => "Jungle Village",
             PlaceKind::SunsetCity => "Sunset City",
             PlaceKind::NightForest => "Night Forest",
             PlaceKind::Classroom => "Classroom",
@@ -149,6 +212,10 @@ pub enum PropKind {
     Tree,
     Bush,
     House,
+    Hut,
+    Chulha,
+    ClayPot,
+    Signboard,
     Balloon,
     Bench,
     LampPost,
@@ -159,6 +226,10 @@ impl PropKind {
         PropKind::Tree,
         PropKind::Bush,
         PropKind::House,
+        PropKind::Hut,
+        PropKind::Chulha,
+        PropKind::ClayPot,
+        PropKind::Signboard,
         PropKind::Balloon,
         PropKind::Bench,
         PropKind::LampPost,
@@ -169,6 +240,10 @@ impl PropKind {
             PropKind::Tree => "Tree",
             PropKind::Bush => "Bush",
             PropKind::House => "House",
+            PropKind::Hut => "Bamboo Hut",
+            PropKind::Chulha => "Chulha + Fire",
+            PropKind::ClayPot => "Matka + Steam",
+            PropKind::Signboard => "Signboard",
             PropKind::Balloon => "Balloon",
             PropKind::Bench => "Bench",
             PropKind::LampPost => "Lamp Post",
@@ -298,6 +373,16 @@ pub struct Character {
     pub speech_text: String,
     #[serde(default)]
     pub show_bubble: bool,
+    #[serde(default)]
+    pub expression: Expression,
+    #[serde(default)]
+    pub outfit: OutfitKind,
+    #[serde(default)]
+    pub has_mustache: bool,
+    #[serde(default)]
+    pub has_beard: bool,
+    #[serde(default)]
+    pub has_bindi: bool,
     /// Rest X/Y used when resetting the character position.
     #[serde(default = "default_root_pos")]
     pub rest_root_position: Vec2f,
@@ -428,6 +513,12 @@ impl Scene {
                 self.sky_bottom = ColorRgba::rgb(208, 240, 255);
                 self.hill_color = ColorRgba::rgb(112, 194, 96);
                 self.ground_color = ColorRgba::rgb(78, 162, 72);
+            }
+            PlaceKind::JungleVillage => {
+                self.sky_top = ColorRgba::rgb(78, 172, 232);
+                self.sky_bottom = ColorRgba::rgb(218, 244, 210);
+                self.hill_color = ColorRgba::rgb(92, 158, 86);
+                self.ground_color = ColorRgba::rgb(168, 128, 82);
             }
             PlaceKind::SunsetCity => {
                 self.sky_top = ColorRgba::rgb(74, 48, 128);
@@ -836,7 +927,73 @@ pub fn build_character(
         hair_color,
         speech_text: String::new(),
         show_bubble: false,
+        expression: Expression::Normal,
+        outfit: OutfitKind::Casual,
+        has_mustache: false,
+        has_beard: false,
+        has_bindi: false,
     }
+}
+
+/// Indian story villager shopkeeper (green kurta-dhoti + mustache).
+pub fn preset_ramesh(id: u32, pos: Vec2f) -> Character {
+    let mut c = build_character(
+        id,
+        "Ramesh",
+        pos,
+        ColorRgba::rgb(232, 176, 134),
+        ColorRgba::rgb(52, 164, 72),
+        ColorRgba::rgb(36, 124, 52),
+        ColorRgba::rgb(244, 238, 224),
+        ColorRgba::rgb(138, 84, 48),
+        HairStyle::ShortCap,
+        ColorRgba::rgb(38, 30, 36),
+    );
+    c.outfit = OutfitKind::KurtaDhoti;
+    c.has_mustache = true;
+    c.expression = Expression::Happy;
+    c
+}
+
+/// Indian story woman character (orange/gold saree + hair bun + bindi).
+pub fn preset_sita(id: u32, pos: Vec2f) -> Character {
+    let mut c = build_character(
+        id,
+        "Sita",
+        pos,
+        ColorRgba::rgb(238, 184, 144),
+        ColorRgba::rgb(236, 128, 34),
+        ColorRgba::rgb(196, 86, 26),
+        ColorRgba::rgb(218, 86, 38),
+        ColorRgba::rgb(142, 68, 42),
+        HairStyle::Bun,
+        ColorRgba::rgb(36, 28, 32),
+    );
+    c.outfit = OutfitKind::Saree;
+    c.has_bindi = true;
+    c.expression = Expression::Surprised;
+    c
+}
+
+/// Indian village elder (white beard + moustache + shawl).
+pub fn preset_dada(id: u32, pos: Vec2f) -> Character {
+    let mut c = build_character(
+        id,
+        "Dada ji",
+        pos,
+        ColorRgba::rgb(226, 178, 142),
+        ColorRgba::rgb(228, 214, 184),
+        ColorRgba::rgb(186, 170, 142),
+        ColorRgba::rgb(242, 238, 228),
+        ColorRgba::rgb(122, 82, 54),
+        HairStyle::ShortCap,
+        ColorRgba::rgb(228, 228, 232),
+    );
+    c.outfit = OutfitKind::ElderShawl;
+    c.has_mustache = true;
+    c.has_beard = true;
+    c.expression = Expression::Normal;
+    c
 }
 
 pub fn preset_chintu(id: u32, pos: Vec2f) -> Character {

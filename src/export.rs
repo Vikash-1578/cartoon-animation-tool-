@@ -4,8 +4,8 @@ use std::process::{Command, Stdio};
 
 use crate::anim::AnimationClip;
 use crate::model::{
-    Attachment, Character, ColorRgba, HairStyle, MouthShape, PlaceKind, Prop, PropKind, Scene,
-    ShapeKind, Vec2f,
+    Attachment, Character, ColorRgba, Expression, HairStyle, MouthShape, OutfitKind, PlaceKind,
+    Prop, PropKind, Scene, ShapeKind, Vec2f,
 };
 use crate::rig::{solve_fk, WorldTransform};
 
@@ -381,6 +381,11 @@ impl ExportView {
 
 /// Renders one complete frame of `scene` at `(width x height)` into an RGBA buffer.
 pub fn render_frame_rgba(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
+    render_frame_rgba_at(scene, width, height, 0.0)
+}
+
+/// Renders one complete frame at animation time `time_sec` (enables animated fire & rising steam VFX).
+pub fn render_frame_rgba_at(scene: &Scene, width: u32, height: u32, time_sec: f32) -> Vec<u8> {
     let mut canvas = Canvas::new(width, height);
     let base_zoom = (width as f32 / 860.0).min(height as f32 / 500.0);
     let view = ExportView {
@@ -390,11 +395,11 @@ pub fn render_frame_rgba(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
         zoom: (base_zoom * scene.camera.zoom).max(0.2),
     };
 
-    draw_export_background(&mut canvas, scene, &view);
+    draw_export_background(&mut canvas, scene, &view, time_sec);
 
     for prop in &scene.props {
         if prop.behind {
-            draw_export_prop(&mut canvas, prop, &view);
+            draw_export_prop(&mut canvas, prop, &view, time_sec);
         }
     }
 
@@ -415,14 +420,14 @@ pub fn render_frame_rgba(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
 
     for prop in &scene.props {
         if !prop.behind {
-            draw_export_prop(&mut canvas, prop, &view);
+            draw_export_prop(&mut canvas, prop, &view, time_sec);
         }
     }
 
     canvas.pixels
 }
 
-fn draw_export_background(canvas: &mut Canvas, scene: &Scene, view: &ExportView) {
+fn draw_export_background(canvas: &mut Canvas, scene: &Scene, view: &ExportView, time_sec: f32) {
     canvas.fill_vertical_gradient(scene.sky_top, scene.sky_bottom);
     let w = canvas.width as f32;
     let h = canvas.height as f32;
@@ -441,6 +446,44 @@ fn draw_export_background(canvas: &mut Canvas, scene: &Scene, view: &ExportView)
             canvas.fill_circle(h1x, h1y, 290.0 * view.zoom, scene.hill_color);
             let (h2x, h2y) = view.to_px(Vec2f::new(240.0, 425.0));
             canvas.fill_circle(h2x, h2y, 260.0 * view.zoom, scene.hill_color);
+        }
+        PlaceKind::JungleVillage => {
+            // Soft drifting clouds
+            let drift = (time_sec * 6.0).sin() * 14.0;
+            draw_export_cloud(canvas, view, Vec2f::new(-120.0 + drift, -175.0), 0.92);
+            draw_export_cloud(canvas, view, Vec2f::new(190.0 - drift * 0.6, -155.0), 0.74);
+
+            // Hazy distant forest silhouette (atmospheric depth like Hindi Kahaniya!)
+            let far_col = ColorRgba::rgba(104, 166, 128, 175);
+            for (fx, fy, fr) in [
+                (-380.0, 105.0, 95.0),
+                (-265.0, 90.0, 108.0),
+                (-145.0, 110.0, 88.0),
+                (-30.0, 95.0, 102.0),
+                (90.0, 112.0, 90.0),
+                (210.0, 92.0, 106.0),
+                (340.0, 108.0, 96.0),
+            ] {
+                let (cx, cy) = view.to_px(Vec2f::new(fx, fy));
+                canvas.fill_circle(cx, cy, fr * view.zoom, far_col);
+            }
+
+            // Midground lush jungle hill
+            let (h1x, h1y) = view.to_px(Vec2f::new(-220.0, 390.0));
+            canvas.fill_circle(h1x, h1y, 290.0 * view.zoom, scene.hill_color);
+            let (h2x, h2y) = view.to_px(Vec2f::new(260.0, 410.0));
+            canvas.fill_circle(h2x, h2y, 280.0 * view.zoom, scene.hill_color);
+
+            // Golden diagonal sunlight rays
+            for (ox, spread) in [(-280.0_f32, 70.0), (-90.0, 58.0), (140.0, 66.0)] {
+                let (x0, y0) = view.to_px(Vec2f::new(ox, -280.0));
+                let (x1, y1) = view.to_px(Vec2f::new(ox + spread, -280.0));
+                let (x2, y2) = view.to_px(Vec2f::new(ox + spread + 170.0, 210.0));
+                let (x3, y3) = view.to_px(Vec2f::new(ox + 120.0, 210.0));
+                canvas.fill_polygon(&[(x0, y0), (x1, y1), (x2, y2), (x3, y3)], ColorRgba::rgba(255, 248, 198, 28));
+            }
+            // Grass border strip along dirt path
+            canvas.fill_rect(0.0, ground_y - 10.0 * view.zoom, w, ground_y + 2.0 * view.zoom, ColorRgba::rgb(86, 158, 66));
         }
         PlaceKind::SunsetCity => {
             let (sx, sy) = view.to_px(Vec2f::new(0.0, 120.0));
@@ -532,10 +575,21 @@ fn draw_export_cloud(canvas: &mut Canvas, view: &ExportView, pos: Vec2f, s: f32)
     canvas.fill_oriented_rounded_rect(x, y + 16.0 * k, 56.0 * k, 22.0 * k, 8.0 * k, 0.0, c);
 }
 
-fn draw_export_prop(canvas: &mut Canvas, prop: &Prop, view: &ExportView) {
+fn draw_export_steam(canvas: &mut Canvas, x: f32, y: f32, s: f32, time_sec: f32) {
+    for i in 0..4 {
+        let phase = (time_sec * 0.85 + i as f32 * 0.25) % 1.0;
+        let rise = phase * 68.0 * s;
+        let sway = (phase * 6.28 + i as f32 * 1.6).sin() * 10.0 * s;
+        let alpha = ((1.0 - phase) * 145.0) as u8;
+        let r = (8.0 + phase * 14.0) * s;
+        canvas.fill_circle(x + sway, y - rise, r, ColorRgba::rgba(255, 255, 255, alpha));
+    }
+}
+
+fn draw_export_prop(canvas: &mut Canvas, prop: &Prop, view: &ExportView, time_sec: f32) {
     let (x, y) = view.to_px(prop.position);
     let s = prop.scale * view.zoom;
-    let outline = ColorRgba::rgb(42, 34, 48);
+    let outline = soft_ink(ColorRgba::rgb(42, 34, 48));
 
     match prop.kind {
         PropKind::Tree => {
@@ -567,6 +621,92 @@ fn draw_export_prop(canvas: &mut Canvas, prop: &Prop, view: &ExportView) {
             canvas.fill_rect(x - 16.0 * s, y - 48.0 * s, x + 16.0 * s, y, ColorRgba::rgb(128, 78, 48));
             canvas.fill_rect(x - 50.0 * s, y - 72.0 * s, x - 24.0 * s, y - 46.0 * s, ColorRgba::rgb(154, 212, 248));
             canvas.fill_rect(x + 24.0 * s, y - 72.0 * s, x + 50.0 * s, y - 46.0 * s, ColorRgba::rgb(154, 212, 248));
+        }
+        PropKind::Hut => {
+            // Mud/bamboo Indian village hut with golden thatched roof
+            canvas.fill_oriented_rounded_rect(x, y - 52.0 * s, 128.0 * s, 106.0 * s, 6.0 * s, 0.0, outline);
+            canvas.fill_oriented_rounded_rect(x, y - 52.0 * s, 124.0 * s, 102.0 * s, 5.0 * s, 0.0, ColorRgba::rgb(206, 174, 124));
+            // Vertical bamboo slat lines
+            for bx in [-46.0, -24.0, 24.0, 46.0] {
+                canvas.fill_rect(x + bx * s - 1.0, y - 102.0 * s, x + bx * s + 1.0, y, ColorRgba::rgba(146, 112, 68, 120));
+            }
+            // Dark arched doorway
+            canvas.fill_oriented_rounded_rect(x, y - 32.0 * s, 36.0 * s, 64.0 * s, 12.0 * s, 0.0, ColorRgba::rgb(78, 52, 34));
+            // Thatched roof
+            let roof_col = prop.color;
+            canvas.fill_polygon(
+                &[
+                    (x - 86.0 * s, y - 92.0 * s),
+                    (x, y - 168.0 * s),
+                    (x + 86.0 * s, y - 92.0 * s),
+                ],
+                outline,
+            );
+            canvas.fill_polygon(
+                &[
+                    (x - 82.0 * s, y - 94.0 * s),
+                    (x, y - 164.0 * s),
+                    (x + 82.0 * s, y - 94.0 * s),
+                ],
+                roof_col,
+            );
+            canvas.fill_polygon(
+                &[
+                    (x - 62.0 * s, y - 110.0 * s),
+                    (x, y - 164.0 * s),
+                    (x + 28.0 * s, y - 122.0 * s),
+                ],
+                ColorRgba::rgba(255, 242, 180, 52),
+            );
+        }
+        PropKind::Chulha => {
+            // Village mud stove + animated flickering fire + clay cooking pot + steam!
+            canvas.fill_oriented_rounded_rect(x, y - 28.0 * s, 116.0 * s, 56.0 * s, 8.0 * s, 0.0, outline);
+            canvas.fill_oriented_rounded_rect(x, y - 28.0 * s, 112.0 * s, 52.0 * s, 7.0 * s, 0.0, prop.color);
+            // Hearth opening
+            canvas.fill_oriented_rounded_rect(x, y - 16.0 * s, 46.0 * s, 30.0 * s, 10.0 * s, 0.0, ColorRgba::rgb(52, 32, 24));
+            // Flickering fire glow & tongues
+            let flick = (time_sec * 14.0).sin() * 4.0 * s;
+            canvas.fill_circle(x, y - 16.0 * s, 28.0 * s + flick * 0.4, ColorRgba::rgba(255, 160, 42, 70));
+            canvas.fill_polygon(
+                &[
+                    (x - 16.0 * s, y - 2.0 * s),
+                    (x - 6.0 * s, y - 26.0 * s - flick),
+                    (x + 4.0 * s, y - 14.0 * s),
+                    (x + 12.0 * s, y - 28.0 * s + flick * 0.5),
+                    (x + 18.0 * s, y - 2.0 * s),
+                ],
+                ColorRgba::rgb(255, 126, 28),
+            );
+            canvas.fill_circle(x + flick * 0.15, y - 10.0 * s, 8.5 * s, ColorRgba::rgb(255, 232, 92));
+            // Clay handi sitting on top
+            let pot_col = ColorRgba::rgb(172, 86, 46);
+            canvas.fill_ellipse(x, y - 68.0 * s, 36.0 * s + 2.0 * s, 24.0 * s + 2.0 * s, outline);
+            canvas.fill_ellipse(x, y - 68.0 * s, 36.0 * s, 24.0 * s, pot_col);
+            canvas.fill_oriented_rounded_rect(x, y - 88.0 * s, 42.0 * s, 10.0 * s, 4.0 * s, 0.0, darken(pot_col, 0.15));
+            // Rising animated steam!
+            draw_export_steam(canvas, x, y - 96.0 * s, s * 1.1, time_sec);
+        }
+        PropKind::ClayPot => {
+            canvas.fill_ellipse(x, y - 24.0 * s, 34.0 * s + 2.0 * s, 24.0 * s + 2.0 * s, outline);
+            canvas.fill_ellipse(x, y - 24.0 * s, 34.0 * s, 24.0 * s, prop.color);
+            canvas.fill_ellipse(x - 10.0 * s, y - 30.0 * s, 12.0 * s, 6.0 * s, ColorRgba::rgba(255, 255, 255, 58));
+            canvas.fill_oriented_rounded_rect(x, y - 44.0 * s, 44.0 * s, 10.0 * s, 4.0 * s, 0.0, darken(prop.color, 0.18));
+            draw_export_steam(canvas, x, y - 52.0 * s, s * 0.85, time_sec + 0.4);
+        }
+        PropKind::Signboard => {
+            // Bamboo poles
+            for px in [-52.0, 52.0] {
+                canvas.fill_oriented_rounded_rect(x + px * s, y - 105.0 * s, 10.0 * s, 210.0 * s, 4.0 * s, 0.0, outline);
+                canvas.fill_oriented_rounded_rect(x + px * s, y - 105.0 * s, 7.0 * s, 206.0 * s, 3.0 * s, 0.0, ColorRgba::rgb(176, 142, 76));
+            }
+            // Wooden plank board
+            canvas.fill_oriented_rounded_rect(x, y - 165.0 * s, 162.0 * s, 58.0 * s, 8.0 * s, 0.0, outline);
+            canvas.fill_oriented_rounded_rect(x, y - 165.0 * s, 156.0 * s, 52.0 * s, 6.0 * s, 0.0, prop.color);
+            canvas.fill_oriented_rounded_rect(x, y - 165.0 * s, 142.0 * s, 40.0 * s, 4.0 * s, 0.0, lighten(prop.color, 0.18));
+            // Decorative painted signboard bars (leaves space for future custom title font)
+            canvas.fill_capsule(x - 48.0 * s, y - 168.0 * s, x + 48.0 * s, y - 168.0 * s, 4.2 * s, ColorRgba::rgb(96, 48, 22));
+            canvas.fill_capsule(x - 32.0 * s, y - 154.0 * s, x + 32.0 * s, y - 154.0 * s, 3.0 * s, ColorRgba::rgb(138, 72, 34));
         }
         PropKind::Balloon => {
             canvas.fill_capsule(x, y, x, y - 72.0 * s, 1.4 * s, outline);
@@ -726,7 +866,15 @@ fn draw_export_character(canvas: &mut Canvas, ch: &Character, view: &ExportView)
                         );
                     }
                     _ if item.att.name == "Shirt" => {
-                        draw_export_smooth_torso(canvas, item.wt, item.att.fill, soft_ink(item.att.stroke), view, eff_zoom);
+                        draw_export_smooth_torso(
+                            canvas,
+                            item.wt,
+                            item.att.fill,
+                            soft_ink(item.att.stroke),
+                            ch.outfit,
+                            view,
+                            eff_zoom,
+                        );
                     }
                     _ if item.att.name.starts_with("Shoe") => {
                         draw_export_shoe(canvas, item.wt, item.att.offset, item.att.fill, soft_ink(item.att.stroke), view, eff_zoom);
@@ -755,6 +903,7 @@ fn draw_export_smooth_torso(
     wt: WorldTransform,
     fill: ColorRgba,
     ink: ColorRgba,
+    outfit: OutfitKind,
     view: &ExportView,
     eff_zoom: f32,
 ) {
@@ -779,6 +928,38 @@ fn draw_export_smooth_torso(
     let (lbx, lby) = view.to_px(wt.transform_point(Vec2f::new(29.0, -4.0)));
     let (ltx, lty) = view.to_px(wt.transform_point(Vec2f::new(68.0, -3.5)));
     canvas.fill_tapered_capsule(lbx, lby, r_bot * 0.78, ltx, lty, r_top * 0.78, fill);
+
+    // Traditional Indian outfit details!
+    match outfit {
+        OutfitKind::Casual => {}
+        OutfitKind::KurtaDhoti => {
+            // Flowing kurta hem below waist + center button placket
+            let (hx, hy) = view.to_px(wt.transform_point(Vec2f::new(6.0, 0.0)));
+            canvas.fill_oriented_rounded_rect(hx, hy, 22.0 * eff_zoom + base_stroke * 1.4, 72.0 * eff_zoom + base_stroke * 1.4, 9.0 * eff_zoom, world_rot_with_flip(wt), ink);
+            canvas.fill_oriented_rounded_rect(hx, hy, 20.0 * eff_zoom, 70.0 * eff_zoom, 8.0 * eff_zoom, world_rot_with_flip(wt), fill);
+            let (p0x, p0y) = view.to_px(wt.transform_point(Vec2f::new(90.0, 0.0)));
+            let (p1x, p1y) = view.to_px(wt.transform_point(Vec2f::new(56.0, 0.0)));
+            canvas.fill_capsule(p0x, p0y, p1x, p1y, 2.2 * eff_zoom, lighten(fill, 0.35));
+        }
+        OutfitKind::Saree => {
+            // Flowing saree skirt edge + diagonal golden-bordered pallu drape!
+            let (sx, sy) = view.to_px(wt.transform_point(Vec2f::new(6.0, 0.0)));
+            canvas.fill_oriented_rounded_rect(sx, sy, 22.0 * eff_zoom + base_stroke * 1.4, 72.0 * eff_zoom + base_stroke * 1.4, 8.0 * eff_zoom, world_rot_with_flip(wt), ink);
+            canvas.fill_oriented_rounded_rect(sx, sy, 20.0 * eff_zoom, 70.0 * eff_zoom, 7.0 * eff_zoom, world_rot_with_flip(wt), fill);
+            let (ax, ay) = view.to_px(wt.transform_point(Vec2f::new(82.0, -20.0)));
+            let (bx2, by2) = view.to_px(wt.transform_point(Vec2f::new(20.0, 26.0)));
+            canvas.fill_capsule(ax, ay, bx2, by2, 13.0 * eff_zoom, ColorRgba::rgb(252, 206, 76));
+            canvas.fill_capsule(ax, ay, bx2, by2, 9.5 * eff_zoom, darken(fill, 0.08));
+        }
+        OutfitKind::ElderShawl => {
+            // Draped village shawl/gamcha across shoulder
+            let (ax, ay) = view.to_px(wt.transform_point(Vec2f::new(82.0, -22.0)));
+            let (bx2, by2) = view.to_px(wt.transform_point(Vec2f::new(18.0, 22.0)));
+            canvas.fill_capsule(ax, ay, bx2, by2, 12.0 * eff_zoom + 1.4 * eff_zoom, ink);
+            canvas.fill_capsule(ax, ay, bx2, by2, 12.0 * eff_zoom, ColorRgba::rgb(172, 118, 178));
+            canvas.fill_capsule(ax, ay, bx2, by2, 3.0 * eff_zoom, ColorRgba::rgba(255, 232, 168, 180));
+        }
+    }
 
     // Soft top-left highlight sheen
     let (hx, hy) = view.to_px(wt.transform_point(Vec2f::new(68.0, -14.0)));
@@ -931,11 +1112,15 @@ fn draw_export_head(
     let base_stroke = (2.4 * eff_zoom).max(1.2);
     let hp = |up: f32, right: f32| view.to_px(wt.transform_point(Vec2f::new(offset.x + up, offset.y + right)));
 
-    // Ponytail behind head
+    // Ponytail / traditional bun behind head
     if ch.hair_style == HairStyle::Ponytail {
         let (px, py) = hp(10.0, -radius * 1.15);
         canvas.fill_circle(px, py, r * 0.42 + base_stroke, stroke_color);
         canvas.fill_circle(px, py, r * 0.42, ch.hair_color);
+    } else if ch.hair_style == HairStyle::Bun {
+        let (px, py) = hp(24.0, -radius * 1.02);
+        canvas.fill_circle(px, py, r * 0.34 + base_stroke, stroke_color);
+        canvas.fill_circle(px, py, r * 0.34, ch.hair_color);
     }
 
     // Ears
@@ -955,7 +1140,7 @@ fn draw_export_head(
 
     // Hair styles (cleanly above eyebrows/eyes)
     match ch.hair_style {
-        HairStyle::ShortCap | HairStyle::Ponytail => {
+        HairStyle::ShortCap | HairStyle::Ponytail | HairStyle::Bun => {
             let pts: Vec<(f32, f32)> = (0..=16)
                 .map(|i| {
                     let t = i as f32 / 16.0;
@@ -1030,14 +1215,27 @@ fn draw_export_head(
         }
     }
 
-    // Expressive eyebrows
+    // Expressive eyebrows driven by `Expression`
     let brow_up = radius * 0.40;
     let eye_spread = radius * 0.34;
     let brow_thick = (1.6 * eff_zoom).max(0.9);
+    let (brow_dy, inner_tilt) = match ch.expression {
+        Expression::Normal => (0.0, 0.0),
+        Expression::Happy => (2.0, 1.8),
+        Expression::Surprised => (6.5, 2.5),
+        Expression::Angry => (-3.5, -4.5),
+        Expression::Sad => (1.5, 4.0),
+    };
     for sign in [-1.0_f32, 1.0] {
-        let (ax, ay) = hp(brow_up + sign * 1.5, sign * eye_spread - 7.5);
-        let (bx, by) = hp(brow_up - sign * 1.5, sign * eye_spread + 7.5);
+        let (ax, ay) = hp(brow_up + brow_dy + sign * inner_tilt, sign * eye_spread - 7.5);
+        let (bx, by) = hp(brow_up + brow_dy - sign * inner_tilt, sign * eye_spread + 7.5);
         canvas.fill_capsule(ax, ay, bx, by, brow_thick, stroke_color);
+    }
+
+    // Optional bindi between eyebrows
+    if ch.has_bindi {
+        let (bdx, bdy) = hp(radius * 0.30, 0.0);
+        canvas.fill_circle(bdx, bdy, (3.2 * eff_zoom).max(1.8), ColorRgba::rgb(208, 36, 46));
     }
 
     // Eyes
@@ -1050,7 +1248,7 @@ fn draw_export_head(
         let (dx2, dy2) = hp(eye_up, eye_spread + 8.0);
         canvas.fill_capsule(cx2, cy2, dx2, dy2, (1.5 * eff_zoom).max(0.8), stroke_color);
     } else {
-        let ew = r * 0.17;
+        let ew = r * if ch.expression == Expression::Surprised { 0.20 } else { 0.17 };
         for sign in [-1.0_f32, 1.0] {
             let (ex, ey) = hp(eye_up, sign * eye_spread);
             canvas.fill_circle(ex, ey, ew + (1.4 * eff_zoom).max(0.8), stroke_color);
@@ -1069,7 +1267,26 @@ fn draw_export_head(
     canvas.fill_circle(blx, bly, r * 0.14, blush);
     canvas.fill_circle(brx, bry, r * 0.14, blush);
     let (nx, ny) = hp(-radius * 0.06, 0.0);
-    canvas.fill_circle(nx, ny, r * 0.075, ColorRgba::rgb(232, 168, 132));
+    canvas.fill_circle(nx, ny, r * 0.075, darken(skin, 0.14));
+
+    // Optional beard along lower chin
+    if ch.has_beard {
+        let (bdx, bdy) = hp(-radius * 0.68, 0.0);
+        canvas.fill_ellipse(bdx, bdy, r * 0.58, r * 0.34, ch.hair_color);
+        let (bdlx, bdly) = hp(-radius * 0.45, -radius * 0.52);
+        let (bdrx, bdry) = hp(-radius * 0.45, radius * 0.52);
+        canvas.fill_circle(bdlx, bdly, r * 0.22, ch.hair_color);
+        canvas.fill_circle(bdrx, bdry, r * 0.22, ch.hair_color);
+    }
+
+    // Optional curved Indian mustache
+    if ch.has_mustache {
+        let (mx0, my0) = hp(-radius * 0.20, 0.0);
+        let (mlx, mly) = hp(-radius * 0.26, -13.0);
+        let (mrx, mry) = hp(-radius * 0.26, 13.0);
+        canvas.fill_capsule(mx0, my0, mlx, mly, (3.6 * eff_zoom).max(1.8), ch.hair_color);
+        canvas.fill_capsule(mx0, my0, mrx, mry, (3.6 * eff_zoom).max(1.8), ch.hair_color);
+    }
 
     // Mouth visemes
     let m_fill = ColorRgba::rgb(168, 52, 62);
