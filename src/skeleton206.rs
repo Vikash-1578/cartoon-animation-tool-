@@ -606,5 +606,34 @@ mod tests {
         let foot_r = world[&11].tip(ch.bone(11).unwrap().length);
         assert!((foot_l.y - foot_r.y).abs() < 0.5);
         assert!((foot_l.x + foot_r.x).abs() < 0.5);
+        assert!(
+            ch.validate_rig().is_empty(),
+            "206-bone rig failed validation: {:?}",
+            ch.validate_rig()
+        );
+    }
+
+    #[test]
+    fn validate_rig_detects_duplicates_cycles_missing_parents_and_nans() {
+        let mut ch = demo_scene().characters.remove(0);
+        // Duplicate bone ID
+        let dup = ch.bones[1].clone();
+        ch.bones.push(dup);
+        assert!(ch.validate_rig().iter().any(|m| m.contains("Duplicate")));
+
+        // Missing parent + non-finite coord + invalid length
+        let mut ch2 = demo_scene().characters.remove(0);
+        ch2.bones[2].parent = Some(9999);
+        ch2.bones[2].length = -5.0;
+        ch2.bones[2].local.rotation = f32::NAN;
+        let errs = ch2.validate_rig();
+        assert!(errs.iter().any(|m| m.contains("missing parent")));
+        assert!(errs.iter().any(|m| m.contains("invalid length")));
+        assert!(errs.iter().any(|m| m.contains("non-finite")));
+
+        // Circular parenting
+        let mut ch3 = demo_scene().characters.remove(0);
+        ch3.bones[0].parent = Some(2);
+        assert!(ch3.validate_rig().iter().any(|m| m.contains("Circular")));
     }
 }

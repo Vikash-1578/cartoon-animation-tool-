@@ -75,7 +75,7 @@ impl CartoonApp {
                                 .filter(|(_, kf)| (kf.time - t).abs() <= 0.06)
                             {
                                 let keyframe = clip.keyframes.remove(idx);
-                                self.history.push(EditAction::DeleteKeyframe {
+                                self.push_history(EditAction::DeleteKeyframe {
                                     char_id: active_id,
                                     index: idx,
                                     keyframe,
@@ -111,6 +111,7 @@ impl CartoonApp {
                         if let Some(c) = self.clips.get_mut(&self.active_char_id) {
                             c.keyframes.clear();
                         }
+                        self.mark_direct_dirty();
                     }
                     if ui
                         .add(
@@ -122,6 +123,7 @@ impl CartoonApp {
                         .changed()
                     {
                         self.sync_clip_durations();
+                        self.mark_direct_dirty();
                     }
                 });
                 ui.add_space(6.0);

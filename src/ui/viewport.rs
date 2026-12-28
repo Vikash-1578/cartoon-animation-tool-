@@ -178,7 +178,7 @@ impl CartoonApp {
         if response.drag_stopped() {
             if let Some(sid) = self.active_stroke_id.take() {
                 if let Some(stroke) = self.scene.strokes.iter().find(|s| s.id == sid).cloned() {
-                    self.history.push(EditAction::AddStroke { stroke });
+                    self.push_history(EditAction::AddStroke { stroke });
                 }
             }
         }
@@ -214,7 +214,7 @@ impl CartoonApp {
             }
             self.scene.strokes = kept;
             if !removed.is_empty() {
-                self.history.push(EditAction::EraseStrokes { removed });
+                self.push_history(EditAction::EraseStrokes { removed });
             }
         }
     }
@@ -251,7 +251,7 @@ impl CartoonApp {
                     if (sp.offset.x - before_offset.x).abs() > 0.1
                         || (sp.offset.y - before_offset.y).abs() > 0.1
                     {
-                        self.history.push(EditAction::MoveSprite {
+                        self.push_history(EditAction::MoveSprite {
                             sprite_id,
                             before_offset,
                             after_offset: sp.offset,
@@ -427,7 +427,7 @@ impl CartoonApp {
                 }) => {
                     if let Some(b) = self.scene.character(char_id).and_then(|c| c.bone(bone_id)) {
                         if (b.local.rotation - before_rot).abs() > 1e-4 {
-                            self.history.push(EditAction::BonePose {
+                            self.push_history(EditAction::BonePose {
                                 char_id,
                                 bone_id,
                                 before_rot,
@@ -455,7 +455,7 @@ impl CartoonApp {
                             .map(|b| b.local.rotation)
                             .unwrap_or(lower_before);
                         if (ua - upper_before).abs() > 1e-4 || (la - lower_before).abs() > 1e-4 {
-                            self.history.push(EditAction::IkPose {
+                            self.push_history(EditAction::IkPose {
                                 char_id,
                                 upper_id,
                                 upper_before,

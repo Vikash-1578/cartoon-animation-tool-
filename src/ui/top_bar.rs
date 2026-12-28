@@ -61,6 +61,7 @@ impl CartoonApp {
                     self.pan = Vec2::ZERO;
                     self.zoom = 1.0;
                     self.history.clear();
+                    self.mark_saved();
                     self.status_msg = Some((
                         "Created blank canvas! Draw or import PNG sprites & add bones.".into(),
                         false,
@@ -95,7 +96,7 @@ impl CartoonApp {
                     );
                     self.status_msg = Some(match save_project(&path, &project) {
                         Ok(()) => {
-                            self.dirty = false;
+                            self.mark_saved();
                             (format!("Saved: {}", path.display()), false)
                         }
                         Err(e) => (e, true),
@@ -118,6 +119,7 @@ impl CartoonApp {
                             self.bg_path_input =
                                 self.scene.bg_image_path.clone().unwrap_or_default();
                             self.history.clear();
+                            self.mark_saved();
                             let total_keys: usize =
                                 self.clips.values().map(|c| c.keyframes.len()).sum();
                             self.status_msg = Some((
@@ -141,8 +143,7 @@ impl CartoonApp {
                                 let before_place = self.scene.place;
                                 let before_bg = self.scene.bg_image_path.clone();
                                 self.scene.apply_place(place);
-                                self.dirty = true;
-                                self.history.push(crate::history::EditAction::ScenePlace {
+                                self.push_history(crate::history::EditAction::ScenePlace {
                                     before_place,
                                     after_place: place,
                                     before_bg: before_bg.clone(),

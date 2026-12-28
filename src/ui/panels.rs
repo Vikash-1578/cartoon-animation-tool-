@@ -95,7 +95,7 @@ impl CartoonApp {
                         mesh: None,
                     };
                     self.scene.sprites.push(sp.clone());
-                    self.history.push(EditAction::AddSprite { sprite: sp });
+                    self.push_history(EditAction::AddSprite { sprite: sp });
                     self.selected_sprite = Some(id);
                     self.right_tab = RightTab::Sprite;
                     self.status_msg = Some(("Imported PNG sprite!".into(), false));
@@ -127,7 +127,7 @@ impl CartoonApp {
                 if self.selected_sprite == Some(removed.id) {
                     self.selected_sprite = None;
                 }
-                self.history.push(EditAction::DeleteSprite {
+                self.push_history(EditAction::DeleteSprite {
                     index: idx,
                     sprite: removed,
                 });
@@ -144,7 +144,7 @@ impl CartoonApp {
                 if ui.small_button("Clear All").clicked() && !self.scene.strokes.is_empty() {
                     let removed: Vec<(usize, _)> =
                         self.scene.strokes.drain(..).enumerate().collect();
-                    self.history.push(EditAction::EraseStrokes { removed });
+                    self.push_history(EditAction::EraseStrokes { removed });
                 }
             });
 
@@ -183,8 +183,7 @@ impl CartoonApp {
                 if let Some(idx) = self.scene.characters.iter().position(|c| c.id == id) {
                     let character = self.scene.characters.remove(idx);
                     let removed_clip = self.clips.remove(&id);
-                    self.dirty = true;
-                    self.history.push(EditAction::DeleteCharacter {
+                    self.push_history(EditAction::DeleteCharacter {
                         index: idx,
                         character,
                         removed_clip,
@@ -286,8 +285,7 @@ impl CartoonApp {
                         behind: true,
                     };
                     self.scene.props.push(prop.clone());
-                    self.dirty = true;
-                    self.history.push(EditAction::AddProp { prop });
+                    self.push_history(EditAction::AddProp { prop });
                 }
             });
 
@@ -397,8 +395,7 @@ impl CartoonApp {
                     }
                     if let Some(act) = undo_act {
                         self.scene.sanitize_meshes_after_bone_delete(active_id, bid);
-                        self.dirty = true;
-                        self.history.push(act);
+                        self.push_history(act);
                     }
                 }
             }
@@ -632,7 +629,7 @@ impl CartoonApp {
         }
 
         if let Some(act) = pose_action {
-            self.history.push(act);
+            self.push_history(act);
             if self.auto_key {
                 self.record_keyframe_now();
             }
@@ -964,10 +961,10 @@ impl CartoonApp {
         }
 
         if let Some(act) = moved_action {
-            self.history.push(act);
+            self.push_history(act);
         }
         if let Some(act) = mesh_action {
-            self.history.push(act);
+            self.push_history(act);
         }
         if let Some(st) = pending_status {
             self.status_msg = Some(st);
@@ -1096,7 +1093,7 @@ impl CartoonApp {
         });
 
         if let Some(act) = root_action {
-            self.history.push(act);
+            self.push_history(act);
         }
         if face_changed && self.auto_key {
             self.record_keyframe_now();

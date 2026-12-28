@@ -175,11 +175,30 @@ fn ensure_safe_project_target(path: &Path) -> Result<(), String> {
 /// 1. Protects against overwriting media assets.
 /// 2. Serializes & writes to a unique sibling temp file and syncs to disk.
 /// 3. Re-parses the temp file to guarantee validity before touching the existing project.
-/// 4. Backs up the previous valid file to `<path>.bak`.
+/// 4. If an existing valid project exists, copies & verifies `<path>.bak` (propagating errors!).
+///    Never overwrites a valid `.bak` with corrupted source content.
 /// 5. Atomically promotes temp -> target.
+/// 6. Re-validates the promoted target file on disk before returning `Ok`.
 ///
 /// A failed save NEVER destroys the previous valid project file.
 pub fn save_project(path: &Path, project: &ProjectFile) -> Result<(), String> {
+    save_project_with_fault(path, project, SaveFault::None)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveFault {
+    None,
+    #[cfg(test)]
+    AfterTempWrite,
+    #[cfg(test)]
+    BeforePromote,
+}
+
+pub(crate) fn save_project_with_fault(
+    path: &Path,
+    project: &ProjectFile,
+    fault: SaveFault,
+) -> Result<(), String> {
     ensure_safe_project_target(path)?;
     let json = project.to_json_pretty()?;
     if let Some(parent) = path.parent() {
@@ -203,6 +222,13 @@ pub fn save_project(path: &Path, project: &ProjectFile) -> Result<(), String> {
         }
     }
 
+    #[cfg(test)]
+    if fault == SaveFault::AfterTempWrite {
+        let _ = fs::remove_file(&tmp);
+        return Err("Injected fault after temp write.".into());
+    }
+    let _ = fault;
+
     // Re-validate serialized temp file before replacing existing project
     let check_text = match fs::read_to_string(&tmp) {
         Ok(t) => t,
@@ -216,15 +242,50 @@ pub fn save_project(path: &Path, project: &ProjectFile) -> Result<(), String> {
         return Err(format!("Refused to save invalid project JSON: {e}"));
     }
 
-    // Preserve previous valid project as `.bak`
+    // Preserve previous valid project as `.bak` — NEVER swallow backup errors or overwrite valid `.bak` with corrupt source!
     if path.is_file() {
-        let bak = backup_path_for(path);
-        let _ = fs::copy(path, &bak);
+        let existing_is_valid = load_project(path).is_ok();
+        if existing_is_valid {
+            let bak = backup_path_for(path);
+            let bak_tmp = crate::export_verify::temp_sibling_path(&bak, "bak");
+            if let Err(e) = fs::copy(path, &bak_tmp) {
+                let _ = fs::remove_file(&tmp);
+                let _ = fs::remove_file(&bak_tmp);
+                return Err(format!(
+                    "Failed creating backup copy '{}' before save: {e}",
+                    bak.display()
+                ));
+            }
+            if let Err(e) = load_project(&bak_tmp) {
+                let _ = fs::remove_file(&tmp);
+                let _ = fs::remove_file(&bak_tmp);
+                return Err(format!("Backup validation failed before save: {e}"));
+            }
+            if let Err(e) = crate::export_verify::promote_temp_file(&bak_tmp, &bak) {
+                let _ = fs::remove_file(&tmp);
+                let _ = fs::remove_file(&bak_tmp);
+                return Err(format!("Failed promoting backup '{}': {e}", bak.display()));
+            }
+        }
+    }
+
+    #[cfg(test)]
+    if fault == SaveFault::BeforePromote {
+        let _ = fs::remove_file(&tmp);
+        return Err("Injected fault before promote.".into());
     }
 
     if let Err(e) = crate::export_verify::promote_temp_file(&tmp, path) {
         let _ = fs::remove_file(&tmp);
         return Err(e);
+    }
+
+    // Post-promotion verification on disk
+    if let Err(e) = load_project(path) {
+        return Err(format!(
+            "Saved file failed post-promotion validation (backup preserved at '{}'): {e}",
+            backup_path_for(path).display()
+        ));
     }
 
     // Clear stale autosave file after explicit save succeeds
@@ -233,6 +294,37 @@ pub fn save_project(path: &Path, project: &ProjectFile) -> Result<(), String> {
         let _ = fs::remove_file(&autosave);
     }
     Ok(())
+}
+
+/// Atomically writes an autosave recovery snapshot without destroying any prior valid autosave.
+pub fn save_autosave_atomic(project_path: &Path, project: &ProjectFile) -> Result<PathBuf, String> {
+    let autosave = autosave_path_for(project_path);
+    if let Some(parent) = autosave.parent() {
+        if !parent.as_os_str().is_empty() {
+            fs::create_dir_all(parent)
+                .map_err(|e| format!("Could not create autosave folder: {e}"))?;
+        }
+    }
+    let json = project.to_json_pretty()?;
+    let tmp = crate::export_verify::temp_sibling_path(&autosave, "asv");
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp)
+            .map_err(|e| format!("Could not create autosave temp file: {e}"))?;
+        if let Err(e) = f.write_all(json.as_bytes()).and_then(|()| f.sync_all()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed writing autosave temp file: {e}"));
+        }
+    }
+    if let Err(e) = load_project(&tmp) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Autosave validation failed: {e}"));
+    }
+    if let Err(e) = crate::export_verify::promote_temp_file(&tmp, &autosave) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Failed promoting autosave: {e}"));
+    }
+    Ok(autosave)
 }
 
 /// Checks if a newer autosave recovery file exists next to `path`.
@@ -464,6 +556,50 @@ mod tests {
         );
         let bom_loaded = ProjectFile::from_json(&bom_json).unwrap();
         assert_eq!(bom_loaded.clip.name, "BOM");
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn fault_injected_save_preserves_valid_primary_and_backup_and_atomic_autosave() {
+        let dir = std::env::temp_dir().join("cm_fault_save_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("work.cartoon.json");
+
+        let mut s1 = demo_scene();
+        s1.name = "Original".into();
+        save_project(&path, &ProjectFile::new(s1, AnimationClip::new("C1", 2.0))).unwrap();
+
+        let mut s2 = demo_scene();
+        s2.name = "Updated".into();
+        let p2 = ProjectFile::new(s2, AnimationClip::new("C2", 2.0));
+
+        assert!(save_project_with_fault(&path, &p2, SaveFault::AfterTempWrite).is_err());
+        assert_eq!(load_project(&path).unwrap().scene.name, "Original");
+
+        assert!(save_project_with_fault(&path, &p2, SaveFault::BeforePromote).is_err());
+        assert_eq!(load_project(&path).unwrap().scene.name, "Original");
+        assert_eq!(
+            load_project(&backup_path_for(&path)).unwrap().scene.name,
+            "Original"
+        );
+
+        // Corrupt primary must NOT overwrite valid `.bak` when a new save succeeds
+        fs::write(&path, "{broken").unwrap();
+        save_project(&path, &p2).unwrap();
+        assert_eq!(load_project(&path).unwrap().scene.name, "Updated");
+        assert_eq!(
+            load_project(&backup_path_for(&path)).unwrap().scene.name,
+            "Original"
+        );
+
+        // Atomic autosave creates valid recovery snapshot
+        let mut s3 = demo_scene();
+        s3.name = "Autosaved".into();
+        let asv = save_autosave_atomic(&path, &ProjectFile::new(s3, AnimationClip::new("C3", 2.0)))
+            .unwrap();
+        assert_eq!(load_project(&asv).unwrap().scene.name, "Autosaved");
 
         let _ = fs::remove_dir_all(&dir);
     }

@@ -137,9 +137,11 @@ pub struct CartoonApp {
     pub(super) selected_easing: Easing,
     pub(super) last_tick: Option<Instant>,
 
-    // Undo / Redo history & project safety
+    // Undo / Redo history & revision-based project safety
     pub(super) history: History,
     pub(super) dirty: bool,
+    pub(super) saved_revision: usize,
+    pub(super) direct_dirty_edits: u64,
     pub(super) last_autosave: Instant,
     pub(super) show_close_confirm: bool,
     pub(super) recovery_candidate: Option<PathBuf>,
@@ -206,6 +208,8 @@ impl Default for CartoonApp {
             last_tick: None,
             history: History::default(),
             dirty: false,
+            saved_revision: 0,
+            direct_dirty_edits: 0,
             last_autosave: Instant::now(),
             show_close_confirm: false,
             recovery_candidate: crate::project::has_recovery_file(std::path::Path::new(
@@ -254,18 +258,37 @@ impl CartoonApp {
     fn maybe_autosave(&mut self) {
         if self.dirty && self.last_autosave.elapsed().as_secs() >= 30 {
             let p = PathBuf::from(self.project_path.trim());
-            let autosave_path = crate::project::autosave_path_for(&p);
             let proj = crate::project::ProjectFile::new_multi(
                 self.scene.clone(),
                 self.clips.clone(),
                 self.active_char_id,
                 self.duration,
             );
-            if let Ok(json) = proj.to_json_pretty() {
-                let _ = std::fs::write(&autosave_path, json);
+            if let Err(e) = crate::project::save_autosave_atomic(&p, &proj) {
+                self.status_msg = Some((format!("Autosave failed: {e}"), true));
             }
             self.last_autosave = Instant::now();
         }
+    }
+
+    pub(super) fn push_history(&mut self, action: EditAction) {
+        self.history.push(action);
+        self.sync_dirty_from_history();
+    }
+
+    pub(super) fn sync_dirty_from_history(&mut self) {
+        self.dirty = self.direct_dirty_edits > 0 || self.history.undo_len() != self.saved_revision;
+    }
+
+    pub(super) fn mark_saved(&mut self) {
+        self.saved_revision = self.history.undo_len();
+        self.direct_dirty_edits = 0;
+        self.dirty = false;
+    }
+
+    pub(super) fn mark_direct_dirty(&mut self) {
+        self.direct_dirty_edits = self.direct_dirty_edits.saturating_add(1);
+        self.dirty = true;
     }
 
     fn draw_safety_dialogs(&mut self, ctx: &egui::Context) {
@@ -345,7 +368,7 @@ impl CartoonApp {
             .history
             .undo(&mut self.scene, &mut self.clips, self.duration)
         {
-            self.dirty = true;
+            self.sync_dirty_from_history();
             self.status_msg = Some((format!("Undo: {label}"), false));
         }
     }
@@ -355,7 +378,7 @@ impl CartoonApp {
             .history
             .redo(&mut self.scene, &mut self.clips, self.duration)
         {
-            self.dirty = true;
+            self.sync_dirty_from_history();
             self.status_msg = Some((format!("Redo: {label}"), false));
         }
     }
@@ -464,7 +487,7 @@ impl CartoonApp {
             .find(|k| (k.time - kf.time).abs() < 0.025)
             .cloned();
         clip.upsert_keyframe(kf.clone());
-        self.history.push(EditAction::UpsertKeyframe {
+        self.push_history(EditAction::UpsertKeyframe {
             char_id: active_id,
             prev,
             next: kf,
