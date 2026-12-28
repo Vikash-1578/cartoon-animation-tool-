@@ -510,6 +510,87 @@ impl Canvas {
         }
     }
 
+    /// Resolve four subpixels together per mesh, not per triangle. Copy the
+    /// backdrop first so translucent textures blend correctly across seams.
+    /// A 128px tile needs at most 256 KiB independent of output resolution.
+    fn draw_mesh_aa(
+        &mut self,
+        img: &image::RgbaImage,
+        vertices: &[(Vec2f, Vec2f)],
+        indices: &[[u32; 3]],
+        opacity: f32,
+    ) {
+        if indices.is_empty() || opacity <= 0.0 {
+            return;
+        }
+        let (mut left, mut top, mut right, mut bottom) = (self.width, self.height, 0, 0);
+        for (p, _) in vertices {
+            if !p.x.is_finite() || !p.y.is_finite() {
+                continue;
+            }
+            left = left.min(p.x.floor() as u32);
+            top = top.min(p.y.floor() as u32);
+            right = right.max((p.x.ceil() as u32).min(self.width));
+            bottom = bottom.max((p.y.ceil() as u32).min(self.height));
+        }
+        if left >= right || top >= bottom {
+            return;
+        }
+        const TILE: u32 = 128;
+        let mut tile = Canvas::new(2 * TILE.min(right - left), 2 * TILE.min(bottom - top));
+        for y in (top..bottom).step_by(TILE as usize) {
+            for x in (left..right).step_by(TILE as usize) {
+                let w = TILE.min(right - x);
+                let h = TILE.min(bottom - y);
+                tile.width = w * 2;
+                tile.height = h * 2;
+                let pitch = (w * 8) as usize;
+                let offset = |row: u32| ((y + row) * self.width + x) as usize * 4;
+                for j in 0..h {
+                    let start = offset(j);
+                    let row = j as usize * 2 * pitch;
+                    for (i, pixel) in self.pixels[start..start + w as usize * 4]
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .enumerate()
+                    {
+                        let k = row + i * 8;
+                        tile.pixels[k..k + 4].copy_from_slice(pixel);
+                        tile.pixels[k + 4..k + 8].copy_from_slice(pixel);
+                    }
+                    tile.pixels.copy_within(row..row + pitch, row + pitch);
+                }
+                let local = |(p, uv): (Vec2f, Vec2f)| {
+                    (Vec2f::new((p.x - x as f32) * 2., (p.y - y as f32) * 2.), uv)
+                };
+                for &[a, b, c] in indices {
+                    if let (Some(&a), Some(&b), Some(&c)) = (
+                        vertices.get(a as usize),
+                        vertices.get(b as usize),
+                        vertices.get(c as usize),
+                    ) {
+                        tile.draw_textured_triangle(img, local(a), local(b), local(c), opacity);
+                    }
+                }
+                for j in 0..h {
+                    let start = offset(j);
+                    for i in 0..w as usize {
+                        for channel in 0..4 {
+                            let k = j as usize * 2 * pitch + i * 8 + channel;
+                            let t = &tile.pixels;
+                            let sum = t[k] as u16
+                                + t[k + 4] as u16
+                                + t[k + pitch] as u16
+                                + t[k + pitch + 4] as u16;
+                            self.pixels[start + 4 * i + channel] = ((sum + 2) / 4) as u8;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_textured_triangle(
         &mut self,
         img: &image::RgbaImage,
@@ -548,7 +629,13 @@ impl Canvas {
 
         let inv_area = 1.0 / area;
         let op = opacity.clamp(0.0, 1.0);
-        let eps = -1e-4_f32;
+        // Top-left rule gives shared samples a single owner, including mirrored meshes.
+        let inclusive = |a: Vec2f, b: Vec2f| {
+            let (a, b) = if area > 0. { (a, b) } else { (b, a) };
+            a.y < b.y || (a.y == b.y && a.x > b.x)
+        };
+        let edge = [inclusive(p1, p2), inclusive(p2, p0), inclusive(p0, p1)];
+        let inside = |w: f32, include: bool| w > 0. || (w == 0. && include);
 
         for y in min_y..=max_y {
             let py = y as f32 + 0.5;
@@ -556,8 +643,8 @@ impl Canvas {
                 let px = x as f32 + 0.5;
                 let w0 = ((p1.x - px) * (p2.y - py) - (p2.x - px) * (p1.y - py)) * inv_area;
                 let w1 = ((p2.x - px) * (p0.y - py) - (p0.x - px) * (p2.y - py)) * inv_area;
-                let w2 = 1.0 - w0 - w1;
-                if w0 >= eps && w1 >= eps && w2 >= eps {
+                let w2 = ((p0.x - px) * (p1.y - py) - (p1.x - px) * (p0.y - py)) * inv_area;
+                if inside(w0, edge[0]) && inside(w1, edge[1]) && inside(w2, edge[2]) {
                     let u = (w0 * uv0.x + w1 * uv1.x + w2 * uv2.x).clamp(0.0, 1.0);
                     let v = (w0 * uv0.y + w1 * uv1.y + w2 * uv2.y).clamp(0.0, 1.0);
                     let sp = sample_bilinear(img, u, v);
@@ -1040,19 +1127,7 @@ pub(crate) fn render_frame_into_vp(
                 opacity,
             } => {
                 if let Some(img) = cache.get(path) {
-                    let vcount = vertices.len();
-                    for &[i0, i1, i2] in indices {
-                        let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
-                        if a < vcount && b < vcount && c < vcount {
-                            canvas.draw_textured_triangle(
-                                img,
-                                vertices[a],
-                                vertices[b],
-                                vertices[c],
-                                *opacity,
-                            );
-                        }
-                    }
+                    canvas.draw_mesh_aa(img, vertices, indices, *opacity);
                 }
             }
             DrawCmd::SpeechBubble {
@@ -1537,6 +1612,24 @@ mod tests {
         apply_character_clips(&mut scene, &clips, 0.5);
         let buf = render_frame_rgba(&scene, 160, 90);
         assert_eq!(buf.len(), 160 * 90 * 4);
+    }
+
+    #[test]
+    fn mesh_coverage_preserves_translucency_and_tile_boundaries() {
+        let img = image::RgbaImage::from_pixel(2, 2, image::Rgba([200, 0, 0, 255]));
+        let v = [(0.5, 0.), (140.5, 0.), (140.5, 140.), (0.5, 140.)]
+            .map(|(x, y)| (Vec2f::new(x, y), Vec2f::ZERO));
+        let mut c = Canvas::new(144, 142);
+        c.draw_mesh_aa(&img, &v, &[[0, 1, 2], [0, 2, 3], [1, 2, 99]], 0.5);
+        let mut mirrored = Canvas::new(144, 142);
+        mirrored.draw_mesh_aa(&img, &v, &[[2, 1, 0], [3, 2, 0]], 0.5);
+        assert_eq!(c.pixels, mirrored.pixels);
+        for y in 0..140 {
+            let red = |x: usize| c.pixels[(y * 144 + x) * 4];
+            assert!((48..=51).contains(&red(0)));
+            assert!((1..140).all(|x| (98..=101).contains(&red(x))));
+            assert_eq!(red(141), 0);
+        }
     }
 
     #[test]
