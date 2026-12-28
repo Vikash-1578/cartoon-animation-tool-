@@ -212,4 +212,49 @@ mod tests {
         assert_eq!(lch.bone(3).unwrap().local.position, lch.bone(3).unwrap().rest_position);
         assert!(lch.bone(5).unwrap().local.rotation >= 0.0);
     }
+
+    #[test]
+    fn project_json_round_trip_preserves_skinned_sprite_mesh() {
+        use crate::mesh2d::{auto_bind_weights, SpriteMesh};
+        use crate::model::SpriteLayer;
+
+        let mut scene = demo_scene();
+        let sp = SpriteLayer {
+            id: 7,
+            name: "SkinnedSleeve".into(),
+            path: "sleeve.png".into(),
+            bone_id: Some(6),
+            character_id: Some(1),
+            offset: Vec2f::new(24.0, 0.0),
+            rotation: 0.0,
+            scale: 1.0,
+            flip_x: false,
+            opacity: 0.95,
+            visible: true,
+            z_order: 3,
+            mesh: None,
+        };
+        let mut mesh = SpriteMesh::generate_grid(6, 3);
+        auto_bind_weights(&mut mesh, &sp, (96.0, 32.0), &scene.characters[0], &[6, 7], 35.0);
+        let mut sp_with_mesh = sp;
+        sp_with_mesh.mesh = Some(mesh.clone());
+        scene.sprites.push(sp_with_mesh);
+
+        let project = ProjectFile::new(scene, AnimationClip::new("MeshTest", 2.0));
+        let json = project.to_json_pretty().expect("serialize skinned mesh project");
+        let loaded = ProjectFile::from_json(&json).expect("deserialize skinned mesh project");
+
+        assert_eq!(loaded.scene.sprites.len(), 1);
+        let loaded_mesh = loaded.scene.sprites[0]
+            .mesh
+            .as_ref()
+            .expect("mesh preserved across JSON round-trip");
+        assert_eq!(loaded_mesh.cols, 6);
+        assert_eq!(loaded_mesh.rows, 3);
+        assert_eq!(loaded_mesh.bind_character_id, 1);
+        assert_eq!(loaded_mesh.bind_bone_transforms.len(), 2);
+        assert_eq!(loaded_mesh.vertices.len(), mesh.vertices.len());
+        assert_eq!(loaded_mesh.indices.len(), mesh.indices.len());
+        assert_eq!(loaded_mesh.vertices, mesh.vertices);
+    }
 }

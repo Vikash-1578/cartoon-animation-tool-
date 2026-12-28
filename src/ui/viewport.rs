@@ -79,6 +79,7 @@ impl CartoonApp {
                     self.show_ik,
                     self.selected_bone,
                     self.selected_sprite,
+                    self.show_mesh_wireframe,
                     self.active_ik_drag,
                     self.hovered_ik,
                 );

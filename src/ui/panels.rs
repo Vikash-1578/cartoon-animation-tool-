@@ -4,10 +4,12 @@ use eframe::egui;
 
 use crate::history::EditAction;
 use crate::lipsync::{analyze_wav_lipsync, generate_text_lipsync};
+use crate::mesh2d::{auto_bind_weights, SpriteMesh};
 use crate::model::{
     preset_chintu, preset_dada, preset_meera, preset_raju, preset_ramesh, preset_sita, ColorRgba,
     Expression, HairStyle, MouthShape, OutfitKind, Prop, PropKind, SpriteLayer, Vec2f,
 };
+use crate::sprites::load_rgba_image;
 use crate::demos::demo_jungle_dhaba_story;
 
 use super::{CartoonApp, LeftTab, RightTab};
@@ -511,68 +513,290 @@ impl CartoonApp {
             .map(|c| c.bones.iter().map(|b| (b.id, b.name.clone())).collect())
             .unwrap_or_default();
 
+        let mut moved_action: Option<EditAction> = None;
+        let mut mesh_action: Option<EditAction> = None;
+        let mut pending_status: Option<(String, bool)> = None;
+        let mut trigger_auto_bind = false;
+        let mut trigger_remove_mesh = false;
+        let mut preset_selected_children = false;
+        let mut preset_all_bones = false;
+        let mut preset_ik_chain = false;
+
         let Some(sp) = self.scene.sprites.iter_mut().find(|s| s.id == sprite_id) else {
             ui.label("Sprite not found.");
             return;
         };
 
-        ui.label("Name:");
-        ui.text_edit_singleline(&mut sp.name);
-        ui.label("File Path:");
-        if ui.text_edit_singleline(&mut sp.path).lost_focus() {
-            self.tex_cache.invalidate(&sp.path);
-        }
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.label("Name:");
+            ui.text_edit_singleline(&mut sp.name);
+            ui.label("File Path:");
+            if ui.text_edit_singleline(&mut sp.path).lost_focus() {
+                self.tex_cache.invalidate(&sp.path);
+            }
 
-        ui.add_space(6.0);
-        ui.label("Attached Bone:");
-        let curr_label = sp
-            .bone_id
-            .and_then(|id| bone_options.iter().find(|(bid, _)| *bid == id))
-            .map(|(_, n)| n.as_str())
-            .unwrap_or("Free (World Layer)");
-        egui::ComboBox::from_id_salt("sprite_bone_attach")
-            .selected_text(curr_label)
-            .show_ui(ui, |ui| {
-                if ui.selectable_label(sp.bone_id.is_none(), "Free (World Layer)").clicked() {
-                    sp.bone_id = None;
-                    sp.character_id = None;
+            ui.add_space(6.0);
+            ui.label("Attached Bone:");
+            let curr_label = sp
+                .bone_id
+                .and_then(|id| bone_options.iter().find(|(bid, _)| *bid == id))
+                .map(|(_, n)| n.as_str())
+                .unwrap_or("Free (World Layer)");
+            egui::ComboBox::from_id_salt("sprite_bone_attach")
+                .selected_text(curr_label)
+                .show_ui(ui, |ui| {
+                    if ui.selectable_label(sp.bone_id.is_none(), "Free (World Layer)").clicked() {
+                        sp.bone_id = None;
+                        sp.character_id = None;
+                    }
+                    for (bid, bname) in &bone_options {
+                        if ui.selectable_label(sp.bone_id == Some(*bid), bname).clicked() {
+                            sp.bone_id = Some(*bid);
+                            sp.character_id = Some(active_id);
+                        }
+                    }
+                });
+
+            let before_offset = sp.offset;
+            ui.add_space(6.0);
+            let mut moved = false;
+            ui.horizontal(|ui| {
+                ui.label("Offset X");
+                moved |= ui.add(egui::DragValue::new(&mut sp.offset.x).speed(1.5)).changed();
+                ui.label("Y");
+                moved |= ui.add(egui::DragValue::new(&mut sp.offset.y).speed(1.5)).changed();
+            });
+            let after_offset = sp.offset;
+            let mut deg = sp.rotation.to_degrees();
+            if ui.add(egui::Slider::new(&mut deg, -180.0..=180.0).text("Rotation°")).changed() {
+                sp.rotation = deg.to_radians();
+            }
+            ui.add(egui::Slider::new(&mut sp.scale, 0.05..=3.0).text("Scale"));
+            ui.add(egui::Slider::new(&mut sp.opacity, 0.0..=1.0).text("Opacity"));
+            ui.add(egui::DragValue::new(&mut sp.z_order).prefix("Layer Z: "));
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut sp.flip_x, "Flip X");
+                ui.checkbox(&mut sp.visible, "Visible");
+            });
+
+            if moved {
+                moved_action = Some(EditAction::MoveSprite {
+                    sprite_id,
+                    before_offset,
+                    after_offset,
+                });
+            }
+
+            // 2D Mesh Deformation (Skinning) section
+            ui.add_space(8.0);
+            ui.separator();
+            ui.strong("2D Mesh Deformation (Skinning)");
+            if let Some(ref m) = sp.mesh {
+                ui.label(
+                    egui::RichText::new(format!(
+                        "Active: {}×{} ({} verts, {} tris, {} bones)",
+                        m.cols,
+                        m.rows,
+                        m.vertices.len(),
+                        m.indices.len(),
+                        m.bind_bone_transforms.len()
+                    ))
+                    .small()
+                    .color(egui::Color32::from_rgb(80, 210, 235)),
+                );
+            } else {
+                ui.label(egui::RichText::new("Mode: Rigid Quad").small().weak());
+            }
+
+            ui.add(egui::Slider::new(&mut self.mesh_cols, 2..=20).text("Cols"));
+            ui.add(egui::Slider::new(&mut self.mesh_rows, 2..=20).text("Rows"));
+            ui.add(egui::Slider::new(&mut self.mesh_falloff, 5.0..=150.0).text("Smoothness / Falloff"));
+
+            ui.add_space(4.0);
+            ui.label("Bind Bones Presets:");
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("Selected + Children").clicked() {
+                    preset_selected_children = true;
                 }
-                for (bid, bname) in &bone_options {
-                    if ui.selectable_label(sp.bone_id == Some(*bid), bname).clicked() {
-                        sp.bone_id = Some(*bid);
-                        sp.character_id = Some(active_id);
+                if ui.small_button("All Bones").clicked() {
+                    preset_all_bones = true;
+                }
+                if ui.small_button("Active IK Chain").clicked() {
+                    preset_ik_chain = true;
+                }
+            });
+
+            if !bone_options.is_empty() {
+                ui.collapsing(
+                    format!("Bone Selection ({} selected)", self.mesh_bind_bones.len()),
+                    |ui| {
+                        for (bid, bname) in &bone_options {
+                            let mut checked = self.mesh_bind_bones.contains(bid);
+                            if ui.checkbox(&mut checked, format!("{bname} (#{bid})")).changed() {
+                                if checked {
+                                    self.mesh_bind_bones.insert(*bid);
+                                } else {
+                                    self.mesh_bind_bones.remove(bid);
+                                }
+                            }
+                        }
+                    },
+                );
+            }
+
+            ui.add_space(4.0);
+            ui.horizontal(|ui| {
+                if ui.button("Auto-Bind Mesh").clicked() {
+                    trigger_auto_bind = true;
+                }
+                if ui
+                    .add_enabled(sp.mesh.is_some(), egui::Button::new("Remove Mesh (Rigid Quad)"))
+                    .clicked()
+                {
+                    trigger_remove_mesh = true;
+                }
+            });
+            ui.checkbox(&mut self.show_mesh_wireframe, "Show Mesh Wireframe");
+        });
+
+        // Apply quick bone selection presets after releasing mutable borrow on `self.scene.sprites`
+        if preset_selected_children {
+            if let (Some(ch), Some(root_bid)) = (self.scene.character(active_id), self.selected_bone) {
+                self.mesh_bind_bones.clear();
+                let mut stack = vec![root_bid];
+                while let Some(bid) = stack.pop() {
+                    if self.mesh_bind_bones.insert(bid) {
+                        for b in &ch.bones {
+                            if b.parent == Some(bid) {
+                                stack.push(b.id);
+                            }
+                        }
                     }
                 }
-            });
-
-        let before_offset = sp.offset;
-        ui.add_space(6.0);
-        let mut moved = false;
-        ui.horizontal(|ui| {
-            ui.label("Offset X");
-            moved |= ui.add(egui::DragValue::new(&mut sp.offset.x).speed(1.5)).changed();
-            ui.label("Y");
-            moved |= ui.add(egui::DragValue::new(&mut sp.offset.y).speed(1.5)).changed();
-        });
-        let after_offset = sp.offset;
-        let mut deg = sp.rotation.to_degrees();
-        if ui.add(egui::Slider::new(&mut deg, -180.0..=180.0).text("Rotation°")).changed() {
-            sp.rotation = deg.to_radians();
+                pending_status = Some((
+                    format!("Selected {} bone(s) for mesh binding.", self.mesh_bind_bones.len()),
+                    false,
+                ));
+            } else {
+                pending_status = Some(("Select a bone first.".into(), true));
+            }
         }
-        ui.add(egui::Slider::new(&mut sp.scale, 0.05..=3.0).text("Scale"));
-        ui.add(egui::Slider::new(&mut sp.opacity, 0.0..=1.0).text("Opacity"));
-        ui.add(egui::DragValue::new(&mut sp.z_order).prefix("Layer Z: "));
-        ui.horizontal(|ui| {
-            ui.checkbox(&mut sp.flip_x, "Flip X");
-            ui.checkbox(&mut sp.visible, "Visible");
-        });
+        if preset_all_bones {
+            if let Some(ch) = self.scene.character(active_id) {
+                self.mesh_bind_bones = ch.bones.iter().map(|b| b.id).collect();
+                pending_status = Some((
+                    format!("Selected all {} character bones.", self.mesh_bind_bones.len()),
+                    false,
+                ));
+            }
+        }
+        if preset_ik_chain {
+            if let Some(ch) = self.scene.character(active_id) {
+                let chain = self
+                    .selected_bone
+                    .and_then(|bid| {
+                        ch.ik_chains
+                            .iter()
+                            .find(|c| c.upper_id == bid || c.lower_id == bid)
+                    })
+                    .or_else(|| ch.ik_chains.first());
+                if let Some(c) = chain {
+                    self.mesh_bind_bones.clear();
+                    self.mesh_bind_bones.insert(c.upper_id);
+                    self.mesh_bind_bones.insert(c.lower_id);
+                    pending_status = Some((format!("Selected IK chain '{}' bones.", c.name), false));
+                } else {
+                    pending_status = Some(("Character has no IK chains.".into(), true));
+                }
+            }
+        }
 
-        if moved {
-            self.history.push(EditAction::MoveSprite {
-                sprite_id,
-                before_offset,
-                after_offset,
-            });
+        if trigger_auto_bind {
+            let sprite_snap = self.scene.sprites.iter().find(|s| s.id == sprite_id).cloned();
+            let ch_snap = self.scene.character(active_id).cloned();
+            match (sprite_snap, ch_snap) {
+                (Some(sp_snap), Some(ch)) => {
+                    let size_opt = self
+                        .tex_cache
+                        .size_of(&sp_snap.path)
+                        .or_else(|| {
+                            load_rgba_image(std::path::Path::new(sp_snap.path.trim()))
+                                .ok()
+                                .map(|img| (img.width() as f32, img.height() as f32))
+                        });
+                    if let Some(sprite_size) = size_opt {
+                        let valid_ids: std::collections::BTreeSet<u32> =
+                            ch.bones.iter().map(|b| b.id).collect();
+                        let mut bind_ids: Vec<u32> = self
+                            .mesh_bind_bones
+                            .iter()
+                            .copied()
+                            .filter(|id| valid_ids.contains(id))
+                            .collect();
+                        if bind_ids.is_empty() {
+                            bind_ids = ch.bones.iter().map(|b| b.id).collect();
+                        }
+                        let mut new_mesh = SpriteMesh::generate_grid(self.mesh_cols, self.mesh_rows);
+                        auto_bind_weights(
+                            &mut new_mesh,
+                            &sp_snap,
+                            sprite_size,
+                            &ch,
+                            &bind_ids,
+                            self.mesh_falloff,
+                        );
+                        let msg = format!(
+                            "Bound {}×{} mesh ({} verts, {} tris) to {} bone(s).",
+                            new_mesh.cols,
+                            new_mesh.rows,
+                            new_mesh.vertices.len(),
+                            new_mesh.indices.len(),
+                            new_mesh.bind_bone_transforms.len()
+                        );
+                        if let Some(sp_mut) = self.scene.sprites.iter_mut().find(|s| s.id == sprite_id) {
+                            let before = sp_mut.mesh.clone();
+                            sp_mut.mesh = Some(new_mesh.clone());
+                            mesh_action = Some(EditAction::SetSpriteMesh {
+                                sprite_id,
+                                before,
+                                after: Some(new_mesh),
+                            });
+                        }
+                        pending_status = Some((msg, false));
+                    } else {
+                        pending_status = Some((
+                            format!("Could not load sprite image dimensions: {}", sp_snap.path),
+                            true,
+                        ));
+                    }
+                }
+                _ => {
+                    pending_status = Some(("Select a valid character and sprite first.".into(), true));
+                }
+            }
+        }
+
+        if trigger_remove_mesh {
+            if let Some(sp_mut) = self.scene.sprites.iter_mut().find(|s| s.id == sprite_id) {
+                if let Some(before) = sp_mut.mesh.take() {
+                    mesh_action = Some(EditAction::SetSpriteMesh {
+                        sprite_id,
+                        before: Some(before),
+                        after: None,
+                    });
+                    pending_status = Some(("Reverted sprite to rigid quad.".into(), false));
+                }
+            }
+        }
+
+        if let Some(act) = moved_action {
+            self.history.push(act);
+        }
+        if let Some(act) = mesh_action {
+            self.history.push(act);
+        }
+        if let Some(st) = pending_status {
+            self.status_msg = Some(st);
         }
     }
 

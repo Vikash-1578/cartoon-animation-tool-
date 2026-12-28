@@ -1,8 +1,9 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions, Vec2};
 
 use crate::draw_list::{build_scene_draw_list_with_sizes, resolve_sprite_corners, DrawCmd, DrawViewport};
+use crate::mesh2d::{deform_mesh_world, solve_rest_fk_local};
 use crate::model::{Character, ColorRgba, Scene, Vec2f};
 use crate::rig::{ik_effector_world, solve_fk, WorldTransform};
 use crate::sprites::load_rgba_image;
@@ -116,6 +117,7 @@ pub fn draw_scene(
     show_ik: bool,
     selected_bone: Option<u32>,
     selected_sprite: Option<u32>,
+    show_mesh_wireframe: bool,
     active_ik: Option<usize>,
     hovered_ik: Option<usize>,
 ) {
@@ -127,10 +129,62 @@ pub fn draw_scene(
         render_cmd(ctx, painter, rect, tex_cache, cmd);
     }
 
-    // Editor-only selection highlight for selected PNG sprite
+    // Editor-only selection highlight & optional mesh wireframe for selected PNG sprite
     if let Some(sel_id) = selected_sprite {
         if let Some(sp) = scene.sprites.iter().find(|s| s.id == sel_id && s.visible) {
-            if let Some(tex) = tex_cache.get_or_load(ctx, &sp.path) {
+            if let Some(ref mesh) = sp.mesh {
+                if show_mesh_wireframe {
+                    let target_char_id = if mesh.bind_character_id != 0 {
+                        Some(mesh.bind_character_id)
+                    } else {
+                        sp.character_id
+                    };
+                    if let Some(cid) = target_char_id {
+                        if let Some(ch) = scene.character(cid) {
+                            let sprite_size = tex_cache
+                                .get_or_load(ctx, &sp.path)
+                                .map(|t| {
+                                    let s = t.size_vec2();
+                                    (s.x, s.y)
+                                })
+                                .unwrap_or((128.0, 128.0));
+                            let curr_world = solve_fk(ch);
+                            let rest_fk = solve_rest_fk_local(ch);
+                            let deformed =
+                                deform_mesh_world(mesh, sp, sprite_size, ch, &curr_world, &rest_fk);
+                            let screen_pts: Vec<Pos2> = deformed
+                                .into_iter()
+                                .map(|wp| view.world_to_screen(wp))
+                                .collect();
+                            let vcount = screen_pts.len();
+                            let edge_stroke = Stroke::new(
+                                1.0_f32,
+                                Color32::from_rgba_unmultiplied(64, 224, 255, 130),
+                            );
+                            let dot_color = Color32::from_rgba_unmultiplied(96, 240, 255, 190);
+                            let mut drawn_edges: HashSet<(u32, u32)> =
+                                HashSet::with_capacity(mesh.indices.len() * 2);
+                            for &[i0, i1, i2] in &mesh.indices {
+                                for (a, b) in [(i0, i1), (i1, i2), (i2, i0)] {
+                                    let key = (a.min(b), a.max(b));
+                                    if drawn_edges.insert(key)
+                                        && (a as usize) < vcount
+                                        && (b as usize) < vcount
+                                    {
+                                        painter.line_segment(
+                                            [screen_pts[a as usize], screen_pts[b as usize]],
+                                            edge_stroke,
+                                        );
+                                    }
+                                }
+                            }
+                            for pt in screen_pts {
+                                painter.circle_filled(pt, 2.4_f32, dot_color);
+                            }
+                        }
+                    }
+                }
+            } else if let Some(tex) = tex_cache.get_or_load(ctx, &sp.path) {
                 let ts = tex.size_vec2();
                 let mut worlds = HashMap::new();
                 for ch in &scene.characters {

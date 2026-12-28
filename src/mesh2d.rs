@@ -37,7 +37,6 @@ pub struct SpriteMesh {
 impl SpriteMesh {
     /// Generates a regular `cols x rows` quad grid (clamped to `2..=24` per axis)
     /// with 2 triangles per cell, `rest_local` in `[-0.5..0.5]`, and `uv` in `[0.0..1.0]`.
-    #[allow(dead_code)]
     pub fn generate_grid(cols: u32, rows: u32) -> Self {
         let cols = cols.clamp(2, 24);
         let rows = rows.clamp(2, 24);
@@ -200,7 +199,6 @@ fn inverse_transform_local(wt: &WorldTransform, p: Vec2f) -> Vec2f {
     Vec2f::new(rx / sx, ry / sy)
 }
 
-#[allow(dead_code)]
 fn dist_point_to_segment(p: Vec2f, a: Vec2f, b: Vec2f) -> f32 {
     let abx = b.x - a.x;
     let aby = b.y - a.y;
@@ -226,7 +224,6 @@ fn normalize_weights(weights: &mut [BoneWeight]) {
 
 /// Automatically computes smooth bone skinning weights (up to 4 nearest bones per vertex,
 /// normalized to sum to `1.0`) using unscaled, unflipped rest-pose FK coordinates.
-#[allow(dead_code)]
 pub fn auto_bind_weights(
     mesh: &mut SpriteMesh,
     sprite: &SpriteLayer,

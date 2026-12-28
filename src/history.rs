@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 
 use crate::anim::{AnimationClip, Keyframe};
+use crate::mesh2d::SpriteMesh;
 use crate::model::{Scene, SpriteLayer, Stroke2D, Vec2f};
 
 pub const DEFAULT_MAX_HISTORY: usize = 100;
@@ -44,6 +45,11 @@ pub enum EditAction {
         before_offset: Vec2f,
         after_offset: Vec2f,
     },
+    SetSpriteMesh {
+        sprite_id: u32,
+        before: Option<SpriteMesh>,
+        after: Option<SpriteMesh>,
+    },
     AddStroke {
         stroke: Stroke2D,
     },
@@ -72,6 +78,7 @@ impl EditAction {
             EditAction::AddSprite { .. } => "add sprite",
             EditAction::DeleteSprite { .. } => "delete sprite",
             EditAction::MoveSprite { .. } => "move sprite",
+            EditAction::SetSpriteMesh { .. } => "set sprite mesh",
             EditAction::AddStroke { .. } => "draw stroke",
             EditAction::EraseStrokes { .. } => "erase strokes",
             EditAction::UpsertKeyframe { .. } => "edit keyframe",
@@ -121,6 +128,11 @@ impl EditAction {
             EditAction::MoveSprite { sprite_id, before_offset, .. } => {
                 if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
                     sp.offset = *before_offset;
+                }
+            }
+            EditAction::SetSpriteMesh { sprite_id, before, .. } => {
+                if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
+                    sp.mesh = before.clone();
                 }
             }
             EditAction::AddStroke { stroke } => {
@@ -197,6 +209,11 @@ impl EditAction {
             EditAction::MoveSprite { sprite_id, after_offset, .. } => {
                 if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
                     sp.offset = *after_offset;
+                }
+            }
+            EditAction::SetSpriteMesh { sprite_id, after, .. } => {
+                if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
+                    sp.mesh = after.clone();
                 }
             }
             EditAction::AddStroke { stroke } => {
@@ -431,5 +448,67 @@ mod tests {
             after_offset: Vec2f::new(2.0, 0.0),
         });
         assert!(!hist.can_redo());
+    }
+
+    #[test]
+    fn set_sprite_mesh_undo_redo_round_trip() {
+        use crate::mesh2d::{auto_bind_weights, SpriteMesh};
+
+        let mut scene = demo_scene();
+        let mut clips = BTreeMap::new();
+        let mut hist = History::default();
+
+        let sp = SpriteLayer {
+            id: 42,
+            name: "Cape".into(),
+            path: "cape.png".into(),
+            bone_id: Some(2),
+            character_id: Some(1),
+            offset: Vec2f::ZERO,
+            rotation: 0.0,
+            scale: 1.0,
+            flip_x: false,
+            opacity: 1.0,
+            visible: true,
+            z_order: 2,
+            mesh: None,
+        };
+        let mut mesh = SpriteMesh::generate_grid(4, 4);
+        auto_bind_weights(&mut mesh, &sp, (100.0, 120.0), &scene.characters[0], &[2, 3], 40.0);
+        scene.sprites.push(sp);
+
+        // Auto-Bind: None -> Some(mesh)
+        scene.sprites[0].mesh = Some(mesh.clone());
+        hist.push(EditAction::SetSpriteMesh {
+            sprite_id: 42,
+            before: None,
+            after: Some(mesh.clone()),
+        });
+        assert!(scene.sprites[0].mesh.is_some());
+
+        // Undo reverts to rigid quad (None)
+        assert_eq!(hist.undo(&mut scene, &mut clips, 3.0), Some("set sprite mesh"));
+        assert!(scene.sprites[0].mesh.is_none());
+
+        // Redo restores exact mesh
+        assert_eq!(hist.redo(&mut scene, &mut clips, 3.0), Some("set sprite mesh"));
+        let restored = scene.sprites[0].mesh.as_ref().expect("mesh restored");
+        assert_eq!(restored.cols, 4);
+        assert_eq!(restored.rows, 4);
+        assert_eq!(restored.vertices.len(), mesh.vertices.len());
+        assert_eq!(restored.indices.len(), mesh.indices.len());
+
+        // Remove Mesh: Some(mesh) -> None
+        let prev = scene.sprites[0].mesh.take();
+        hist.push(EditAction::SetSpriteMesh {
+            sprite_id: 42,
+            before: prev,
+            after: None,
+        });
+        assert!(scene.sprites[0].mesh.is_none());
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert!(scene.sprites[0].mesh.is_some());
+        hist.redo(&mut scene, &mut clips, 3.0);
+        assert!(scene.sprites[0].mesh.is_none());
     }
 }

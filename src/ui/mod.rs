@@ -3,7 +3,7 @@ mod timeline;
 mod top_bar;
 mod viewport;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::thread;
@@ -100,6 +100,13 @@ pub struct CartoonApp {
     pub(super) attach_sprite_to_bone: bool,
     pub(super) new_bone_name: String,
 
+    // 2D Mesh Deformation (Skinning) UI state
+    pub(super) mesh_cols: u32,
+    pub(super) mesh_rows: u32,
+    pub(super) mesh_falloff: f32,
+    pub(super) mesh_bind_bones: BTreeSet<u32>,
+    pub(super) show_mesh_wireframe: bool,
+
     // Live GPU texture cache
     pub(super) tex_cache: TextureCache,
 
@@ -158,6 +165,11 @@ impl Default for CartoonApp {
             sprite_path_input: String::new(),
             attach_sprite_to_bone: true,
             new_bone_name: "Custom Bone".into(),
+            mesh_cols: 8,
+            mesh_rows: 8,
+            mesh_falloff: 45.0,
+            mesh_bind_bones: BTreeSet::new(),
+            show_mesh_wireframe: true,
             tex_cache: TextureCache::default(),
             clips: BTreeMap::new(),
             duration: 3.0,
