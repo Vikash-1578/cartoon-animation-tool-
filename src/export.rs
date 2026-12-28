@@ -21,7 +21,8 @@ use crate::export_verify::{
 use crate::model::{ColorRgba, FramingMode, Scene, Vec2f};
 use crate::sprites::{sample_bilinear, ImageCache};
 use crate::unicode_text::{
-    contains_unicode_text, discover_unicode_font, escape_ffmpeg_path, estimate_bubble_size,
+    contains_unicode_text, estimate_bubble_size, resolve_and_validate_font, TextSprite,
+    TextSpriteCache,
 };
 
 #[derive(Debug, Clone)]
@@ -106,46 +107,23 @@ impl Drop for TempTextFiles {
     }
 }
 
-/// Builds FFmpeg `drawtext` filters for visible speech bubbles using shaped Unicode fonts.
-pub(crate) fn build_scene_bubble_filters(
+/// Pre-rasterizes all unique speech bubble texts in `scene` using the validated Unicode font
+/// into `cache` ONCE so per-frame rendering blits shaped Devanagari/English text locked inside
+/// the moving bubble with ZERO per-frame FFmpeg filters!
+pub(crate) fn preload_scene_bubble_sprites(
     scene: &Scene,
     vp: &DrawViewport,
     font_path: &Path,
-    start_sec: f32,
-    end_sec: f32,
-    temp_files: &mut TempTextFiles,
-) -> Result<Vec<String>, String> {
-    let mut filters = Vec::new();
-    let cmds = build_scene_draw_list_with_sizes(scene, start_sec, vp, |_| None);
-    let font_esc = escape_ffmpeg_path(font_path);
-    let mut idx = 0usize;
-
-    for cmd in cmds {
-        if let DrawCmd::SpeechBubble {
-            anchor,
-            text,
-            font_size,
-            ..
-        } = cmd
-        {
-            let trimmed = text.trim();
-            if trimmed.is_empty() {
-                continue;
-            }
-            let (_bw, bh, lines) = estimate_bubble_size(trimmed, font_size);
-            let wrapped = lines.join("\n");
-            let txt_path = temp_files.create(&wrapped, &format!("bbl{idx}"))?;
-            idx += 1;
-            let txt_esc = escape_ffmpeg_path(&txt_path);
-            let cx = anchor.x;
-            let cy = anchor.y - bh * 0.5;
-            let fs = font_size.round().clamp(12.0, 36.0) as u32;
-            filters.push(format!(
-                "drawtext=fontfile='{font_esc}':textfile='{txt_esc}':fontcolor=0x1e222a:fontsize={fs}:line_spacing=6:text_align=C:x={cx:.1}-text_w/2:y={cy:.1}-text_h/2:enable='between(t,{start_sec:.3},{end_sec:.3})'"
-            ));
+    cache: &mut TextSpriteCache,
+) -> Result<(), String> {
+    for ch in &scene.characters {
+        if !ch.show_bubble || ch.speech_text.trim().is_empty() {
+            continue;
         }
+        let font_size = (15.0 * vp.zoom).clamp(13.0, 26.0);
+        cache.ensure_rasterized(&ch.speech_text, font_size, font_path)?;
     }
-    Ok(filters)
+    Ok(())
 }
 
 /// Computes effective video duration applying `AudioDurationPolicy` against active audio tracks.
@@ -597,17 +575,70 @@ impl Canvas {
         }
     }
 
+    fn blit_text_sprite(&mut self, sprite: &TextSprite, cx: f32, cy: f32) {
+        let start_x = (cx - sprite.width as f32 * 0.5).round() as i32;
+        let start_y = (cy - sprite.height as f32 * 0.5).round() as i32;
+        for sy in 0..sprite.height {
+            let dy = start_y + sy as i32;
+            if dy < 0 || dy >= self.height as i32 {
+                continue;
+            }
+            let row_off = (sy as usize) * (sprite.width as usize) * 4;
+            for sx in 0..sprite.width {
+                let dx = start_x + sx as i32;
+                if dx < 0 || dx >= self.width as i32 {
+                    continue;
+                }
+                let p = row_off + (sx as usize) * 4;
+                let a = sprite.pixels[p + 3];
+                if a > 2 {
+                    self.blend_px(
+                        dx,
+                        dy,
+                        ColorRgba::rgba(
+                            sprite.pixels[p],
+                            sprite.pixels[p + 1],
+                            sprite.pixels[p + 2],
+                            a,
+                        ),
+                        1.0,
+                    );
+                }
+            }
+        }
+    }
+
     fn draw_speech_bubble(
         &mut self,
         anchor: Vec2f,
         text: &str,
         tail_dir: f32,
         font_size: f32,
-        draw_bitmap_text: bool,
+        text_sprite: Option<&TextSprite>,
+        draw_bitmap_fallback: bool,
     ) {
-        let (bw, bh, lines) = estimate_bubble_size(text, font_size);
-        let cx = anchor.x;
-        let cy = anchor.y - bh * 0.5;
+        let (bw, bh, lines) = if let Some(sp) = text_sprite {
+            let pad_x = 18.0_f32;
+            let pad_y = 13.0_f32;
+            (
+                (sp.width as f32 + pad_x * 2.0).max(72.0),
+                (sp.height as f32 + pad_y * 2.0).max(38.0),
+                Vec::new(),
+            )
+        } else {
+            estimate_bubble_size(text, font_size)
+        };
+
+        // Clamp bubble center cleanly inside canvas frame so moving/edge bubbles stay fully visible!
+        let margin = 8.0_f32;
+        let cx = anchor.x.clamp(
+            bw * 0.5 + margin,
+            (self.width as f32 - bw * 0.5 - margin).max(bw * 0.5 + margin),
+        );
+        let bottom_clamped = anchor
+            .y
+            .clamp(bh + margin, (self.height as f32 - 14.0).max(bh + margin));
+        let cy = bottom_clamped - bh * 0.5;
         let ink = ColorRgba::rgb(42, 34, 48);
         let bg = ColorRgba::rgba(255, 255, 255, 245);
 
@@ -623,7 +654,9 @@ impl Canvas {
             bg,
         );
 
-        if draw_bitmap_text && !contains_unicode_text(text) {
+        if let Some(sp) = text_sprite {
+            self.blit_text_sprite(sp, cx, cy);
+        } else if draw_bitmap_fallback && !contains_unicode_text(text) {
             let scale = (font_size / 8.5).round().max(1.0) as i32;
             let char_w = 6 * scale;
             let char_h = 7 * scale;
@@ -848,7 +881,7 @@ pub(crate) fn render_frame_into(
     cache: &ImageCache,
 ) {
     let vp = DrawViewport::for_export(scene, canvas.width, canvas.height);
-    render_frame_into_vp(canvas, scene, time_sec, cache, &vp, true);
+    render_frame_into_vp(canvas, scene, time_sec, cache, &vp, None, true);
 }
 
 pub(crate) fn render_frame_into_vp(
@@ -857,6 +890,7 @@ pub(crate) fn render_frame_into_vp(
     time_sec: f32,
     cache: &ImageCache,
     vp: &DrawViewport,
+    text_cache: Option<&TextSpriteCache>,
     draw_bitmap_text: bool,
 ) {
     canvas.clear();
@@ -1027,7 +1061,15 @@ pub(crate) fn render_frame_into_vp(
                 tail_dir,
                 font_size,
             } => {
-                canvas.draw_speech_bubble(*anchor, text, *tail_dir, *font_size, draw_bitmap_text);
+                let sp = text_cache.and_then(|tc| tc.get(text, *font_size));
+                canvas.draw_speech_bubble(
+                    *anchor,
+                    text,
+                    *tail_dir,
+                    *font_size,
+                    sp,
+                    draw_bitmap_text,
+                );
             }
         }
     }
@@ -1158,15 +1200,11 @@ pub fn export_mp4_verified(
     let total_frames = exact_frame_count(target_duration, fps);
     let exact_dur = total_frames as f64 / fps as f64;
 
-    // 3. Resolve framing viewport & Unicode font for speech bubbles
+    // 3. Resolve framing viewport & validate Unicode font strictly BEFORE spawning FFmpeg!
     let vp = match options.framing_override {
         Some(mode) => DrawViewport::for_export_with_mode(scene, w, h, mode),
         None => DrawViewport::for_export(scene, w, h),
     };
-    let unicode_font = options
-        .unicode_font_override
-        .clone()
-        .or_else(discover_unicode_font);
     let has_visible_bubbles = scene
         .characters
         .iter()
@@ -1176,20 +1214,28 @@ pub fn export_mp4_verified(
         .iter()
         .any(|c| c.show_bubble && contains_unicode_text(&c.speech_text));
 
-    if has_unicode_bubble && unicode_font.is_none() {
-        return Err(
-            "Speech bubble contains Hindi/Unicode text, but no Unicode/Devanagari font (.ttf/.otf/.ttc) was found on this system.".into()
-        );
-    }
-    let use_ffmpeg_bubble_text = has_visible_bubbles && unicode_font.is_some();
+    let unicode_font = resolve_and_validate_font(
+        options.unicode_font_override.as_deref(),
+        None,
+        options.project_dir.as_deref(),
+        has_unicode_bubble,
+    )?;
 
-    let mut temp_texts = TempTextFiles::new();
-    let bubble_filters = if use_ffmpeg_bubble_text {
-        let font = unicode_font.as_deref().unwrap();
-        build_scene_bubble_filters(scene, &vp, font, 0.0, exact_dur as f32, &mut temp_texts)?
+    // Pre-rasterize every unique speech bubble text ONCE into an immutable Arc<TextSpriteCache>.
+    // During frame rendering, each frame blits the shaped transparent RGBA sprite directly inside
+    // its moving bubble box — guaranteeing pixel-locked sync under ANY movement/pan/zoom/flip!
+    let mut raw_text_cache = TextSpriteCache::default();
+    let use_text_sprites = if has_visible_bubbles {
+        if let Some(ref font) = unicode_font {
+            preload_scene_bubble_sprites(scene, &vp, font, &mut raw_text_cache)?;
+            true
+        } else {
+            false
+        }
     } else {
-        Vec::new()
+        false
     };
+    let text_cache = Arc::new(raw_text_cache);
 
     // 4. Preload images (resolving relative paths against project_dir)
     let mut raw_cache = ImageCache::default();
@@ -1219,28 +1265,10 @@ pub fn export_mp4_verified(
         cmd.arg("-i").arg(&tr.path);
     }
 
-    let mut filter_complex_parts = Vec::new();
-    let video_out_label = if !bubble_filters.is_empty() {
-        filter_complex_parts.push(format!("[0:v]{}[vout]", bubble_filters.join(",")));
-        Some("[vout]")
-    } else {
-        None
-    };
-
     let audio_filter = build_audio_filter_complex(&audio_tracks, 1, exact_dur as f32);
     if let Some(ref af) = audio_filter {
-        filter_complex_parts.push(af.clone());
-    }
-
-    if !filter_complex_parts.is_empty() {
-        cmd.args(["-filter_complex", &filter_complex_parts.join(";")]);
-        cmd.args(["-map", video_out_label.unwrap_or("0:v")]);
-        if audio_filter.is_some() {
-            cmd.args(["-map", "[aout]"]);
-        }
-    }
-
-    if audio_filter.is_some() {
+        cmd.args(["-filter_complex", af]);
+        cmd.args(["-map", "0:v", "-map", "[aout]"]);
         cmd.args(["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2"]);
     }
 
@@ -1295,19 +1323,25 @@ pub fn export_mp4_verified(
         let batch_len = (total_frames - batch_start).min(workers);
         let active_canvases = &mut canvases[..batch_len];
         let cache_ref = Arc::clone(&cache);
+        let tcache_ref = Arc::clone(&text_cache);
         let clips_ref = &effective_clips;
-        let draw_bmp = !use_ffmpeg_bubble_text;
+        let draw_bmp = !use_text_sprites;
 
         std::thread::scope(|s| {
             for (offset, canvas) in active_canvases.iter_mut().enumerate() {
                 let frame_idx = batch_start + offset;
                 let t = frame_idx as f32 / fps as f32;
                 let c_ref = &cache_ref;
+                let tc_ref = if use_text_sprites {
+                    Some(tcache_ref.as_ref())
+                } else {
+                    None
+                };
 
                 s.spawn(move || {
                     let mut frame_scene = scene.clone();
                     apply_character_clips(&mut frame_scene, clips_ref, t);
-                    render_frame_into_vp(canvas, &frame_scene, t, c_ref, &vp, draw_bmp);
+                    render_frame_into_vp(canvas, &frame_scene, t, c_ref, &vp, tc_ref, draw_bmp);
                 });
             }
         });
@@ -1620,5 +1654,73 @@ mod tests {
         );
 
         let _ = std::fs::remove_file(&tmp_png);
+    }
+
+    #[test]
+    fn dynamic_hindi_bubble_tracks_moving_character_and_renders_deterministically() {
+        use crate::unicode_text::discover_unicode_font;
+
+        let Some(font) = discover_unicode_font() else {
+            return;
+        };
+        let mut scene = demo_scene();
+        let phrase = "नमस्ते! मैं चिंटू हूँ।";
+        scene.characters[0].speech_text = phrase.into();
+        scene.characters[0].show_bubble = true;
+        scene.characters[0].root_position = Vec2f::new(-180.0, 45.0);
+        scene.characters[0].rest_root_position = Vec2f::new(-180.0, 45.0);
+
+        let w = 640u32;
+        let h = 360u32;
+        let vp = DrawViewport::for_export(&scene, w, h);
+        let mut tcache = TextSpriteCache::default();
+        preload_scene_bubble_sprites(&scene, &vp, &font, &mut tcache).unwrap();
+
+        let img_cache = ImageCache::default();
+        let mut c1 = Canvas::new(w, h);
+        let mut c2 = Canvas::new(w, h);
+
+        // Render left position twice -> must be byte-for-byte deterministic!
+        render_frame_into_vp(&mut c1, &scene, 0.0, &img_cache, &vp, Some(&tcache), false);
+        render_frame_into_vp(&mut c2, &scene, 0.0, &img_cache, &vp, Some(&tcache), false);
+        assert_eq!(
+            c1.as_bytes(),
+            c2.as_bytes(),
+            "Rendering must be deterministic"
+        );
+
+        // Compare rendered frames at X=-180 vs X=+180: dark glyph pixels inside bubble MUST shift right!
+        let dark_text_centroid_x = |buf: &[u8], y_max: u32| -> f64 {
+            let mut sum_x = 0.0_f64;
+            let mut count = 0.0_f64;
+            for y in 0..y_max {
+                for x in 0..w {
+                    let idx = ((y * w + x) * 4) as usize;
+                    let r = buf[idx];
+                    let g = buf[idx + 1];
+                    let b = buf[idx + 2];
+                    // Text color is 0x1e222a (30, 34, 42) inside bright white bubble!
+                    if r < 60 && g < 65 && b < 72 {
+                        sum_x += x as f64;
+                        count += 1.0;
+                    }
+                }
+            }
+            assert!(
+                count > 40.0,
+                "Expected visible shaped Hindi glyph pixels, got {count}"
+            );
+            sum_x / count
+        };
+
+        let left_cx = dark_text_centroid_x(c1.as_bytes(), 145);
+        scene.characters[0].root_position = Vec2f::new(180.0, 45.0);
+        render_frame_into_vp(&mut c2, &scene, 1.0, &img_cache, &vp, Some(&tcache), false);
+        let right_cx = dark_text_centroid_x(c2.as_bytes(), 145);
+
+        assert!(
+            right_cx - left_cx > 180.0,
+            "Hindi bubble text MUST move with character! left={left_cx:.1}, right={right_cx:.1}"
+        );
     }
 }

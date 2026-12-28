@@ -9,24 +9,26 @@ use std::time::Instant;
 use serde::{Deserialize, Serialize};
 
 use crate::anim::{AnimationClip, Easing};
-use crate::assets::{resolve_asset_path, validate_story_assets};
+use crate::assets::validate_story_assets;
 use crate::audio::{
-    build_audio_filter_complex, collect_audio_tracks, AudioDurationPolicy, AudioTrack,
+    build_audio_filter_complex, collect_story_audio_tracks, AudioDurationPolicy, AudioTrack,
     ResolvedAudioTrack,
 };
 use crate::draw_list::DrawViewport;
 use crate::export::{
-    apply_character_clips, apply_fade, build_scene_bubble_filters, default_worker_count,
-    render_frame_into_vp, spawn_stderr_drain, Canvas, ExportConfig, ExportOptions, TempTextFiles,
-    VerifiedExport,
+    apply_character_clips, apply_fade, default_worker_count, preload_scene_bubble_sprites,
+    render_frame_into_vp, resolve_target_duration, spawn_stderr_drain, Canvas, ExportConfig,
+    ExportOptions, TempTextFiles, VerifiedExport,
 };
 use crate::export_verify::{
-    check_ffmpeg_available, check_ffprobe_available, cumulative_shot_frames, promote_temp_file,
-    temp_sibling_path, verify_mp4_output,
+    check_ffmpeg_available, check_ffprobe_available, cumulative_shot_frames, exact_frame_count,
+    promote_temp_file, temp_sibling_path, verify_mp4_output,
 };
 use crate::model::{Camera2D, Scene};
 use crate::sprites::ImageCache;
-use crate::unicode_text::{discover_unicode_font, escape_ffmpeg_path};
+use crate::unicode_text::{
+    contains_unicode_text, escape_ffmpeg_path, resolve_and_validate_font, TextSpriteCache,
+};
 
 /// A single shot in a multi-scene 2D cartoon story.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,7 +47,7 @@ pub struct StoryShot {
     pub fade_in: f32,
     #[serde(default)]
     pub fade_out: f32,
-    /// Optional subtitle text displayed during this shot when a Unicode font is available.
+    /// Optional subtitle text displayed during this shot when a Unicode font is configured.
     #[serde(default)]
     pub subtitle: Option<String>,
     /// Optional shot-level audio tracks (relative offsets start at shot start).
@@ -59,7 +61,6 @@ pub struct StoryFile {
     pub version: u32,
     pub title: String,
     /// Optional path to a `.ttf` / `.otf` / `.ttc` font file for FFmpeg subtitle rendering.
-    /// If `None` or missing on disk, subtitles are skipped cleanly (or fallback font is used if explicitly desired).
     #[serde(default)]
     pub subtitle_font_path: Option<String>,
     /// Optional story-level audio tracks (music, narration, ambience) spanning the whole story.
@@ -183,9 +184,10 @@ pub fn export_story_mp4(
 
 /// Production multi-shot story exporter with:
 /// - Exact cumulative frame-boundary conversion (fixes 121-vs-120 frame drift!)
-/// - Asset integrity pre-flight validation
-/// - Multi-track story + shot + character audio mixing with silence padding/trimming
-/// - HarfBuzz-shaped Hindi/Devanagari subtitles via temp UTF-8 `textfile=`
+/// - Unified audio collector covering global, nested `shot.scene.audio_tracks`, `shot.audio_tracks`, and clips
+/// - Shared `AudioDurationPolicy` (`PadToTimeline` / `ExtendToAudio` / `Silent`) identical to single-project export
+/// - Dynamic cached transparent Unicode/Hindi speech-bubble sprites (locked pixel-exact to moving bubbles!)
+/// - Strict pre-flight asset + font validation (no silent fallback on explicit missing `--unicode-font`)
 /// - Stderr drain thread + atomic temp promotion + FFprobe post-export verification
 pub fn export_story_mp4_verified(
     story: &StoryFile,
@@ -205,7 +207,7 @@ pub fn export_story_mp4_verified(
     let h = config.height.max(160) & !1;
     let fps = config.fps.clamp(1, 60);
 
-    // 1. Validate assets across all shots before rendering
+    // 1. Validate ALL assets (including nested `shot.scene.audio_tracks` & `subtitle_font_path`)
     let asset_report = validate_story_assets(story, options.project_dir.as_deref());
     if asset_report.has_blocking_errors() && !options.allow_missing_assets {
         return Err(format!(
@@ -216,81 +218,98 @@ pub fn export_story_mp4_verified(
 
     // 2. Compute exact cumulative frame counts across shots (fixes 2.8+2.2@24fps = 121 bug!)
     let durations: Vec<f32> = story.shots.iter().map(|s| s.duration.max(0.2)).collect();
-    let shot_ranges = cumulative_shot_frames(&durations, fps);
-    let total_frames: usize = shot_ranges.iter().map(|&(_, c)| c).sum();
-    let exact_total_dur = total_frames as f64 / fps as f64;
+    let mut shot_ranges = cumulative_shot_frames(&durations, fps);
+    let anim_total_frames: usize = shot_ranges.iter().map(|&(_, c)| c).sum();
+    let anim_total_dur = anim_total_frames as f32 / fps as f32;
 
-    // 3. Collect story-level + shot-level + clip-level audio tracks onto the shared timeline
+    // 3. Collect ALL audio tracks across global story + nested scene + shot + character clips
     let policy = options
         .audio_policy_override
         .unwrap_or(story.audio_duration_policy);
-    let mut all_audio: Vec<ResolvedAudioTrack> = Vec::new();
-    if policy != AudioDurationPolicy::Silent {
-        all_audio.extend(
-            collect_audio_tracks(
-                &story.audio_tracks,
-                &BTreeMap::new(),
-                options.project_dir.as_deref(),
-            )
+    let all_audio: Vec<ResolvedAudioTrack> = if policy == AudioDurationPolicy::Silent {
+        Vec::new()
+    } else {
+        collect_story_audio_tracks(story, &shot_ranges, fps, options.project_dir.as_deref())
             .into_iter()
-            .filter(|t| t.path.exists()),
-        );
-        for (shot, &(start_f, _)) in story.shots.iter().zip(shot_ranges.iter()) {
-            let shot_offset = start_f as f32 / fps as f32;
-            let shot_tracks = collect_audio_tracks(
-                &shot.audio_tracks,
-                &shot.character_clips,
-                options.project_dir.as_deref(),
-            );
-            for mut tr in shot_tracks {
-                if tr.path.exists() {
-                    tr.offset_sec += shot_offset;
-                    all_audio.push(tr);
-                }
-            }
+            .filter(|t| t.path.exists())
+            .collect()
+    };
+
+    // Apply shared duration policy consistently with single-project export!
+    let target_duration = resolve_target_duration(anim_total_dur, &all_audio, policy);
+    let total_frames = exact_frame_count(target_duration, fps);
+    if total_frames > anim_total_frames {
+        let extra = total_frames - anim_total_frames;
+        if let Some(last_range) = shot_ranges.last_mut() {
+            last_range.1 += extra;
         }
     }
+    let exact_total_dur = total_frames as f64 / fps as f64;
 
-    // 4. Preload ALL unique images across ALL shots once into an immutable Arc<ImageCache>
-    let mut raw_cache = ImageCache::default();
-    for shot in &story.shots {
-        raw_cache.preload_scene_from(&shot.scene, options.project_dir.as_deref());
-    }
-    let cache = Arc::new(raw_cache);
+    // 4. Strictly validate font BEFORE spawning FFmpeg (never silently fall back on explicit override!)
+    let has_any_bubbles = story.shots.iter().any(|s| {
+        s.scene
+            .characters
+            .iter()
+            .any(|c| c.show_bubble && !c.speech_text.trim().is_empty())
+    });
+    let has_unicode_bubble = story.shots.iter().any(|s| {
+        s.scene
+            .characters
+            .iter()
+            .any(|c| c.show_bubble && contains_unicode_text(&c.speech_text))
+    });
+    let has_subtitles = story.shots.iter().any(|s| {
+        s.subtitle
+            .as_deref()
+            .map(str::trim)
+            .filter(|t| !t.is_empty())
+            .is_some()
+    });
+    let configured_font = story.subtitle_font_path.as_deref();
+    let validated_font = resolve_and_validate_font(
+        options.unicode_font_override.as_deref(),
+        configured_font,
+        options.project_dir.as_deref(),
+        has_unicode_bubble,
+    )?;
 
-    // 5. Subtitle filters (explicit font path takes priority; otherwise optional override)
+    // Pre-rasterize EVERY unique speech bubble across all shots ONCE into an immutable Arc<TextSpriteCache>
+    let mut raw_text_cache = TextSpriteCache::default();
+    let use_text_sprites = if has_any_bubbles {
+        if let Some(ref font) = validated_font {
+            for shot in &story.shots {
+                let mut frame_scene = shot.scene.clone();
+                frame_scene.camera = shot.camera_start.clone();
+                let vp_s = match options.framing_override {
+                    Some(mode) => DrawViewport::for_export_with_mode(&frame_scene, w, h, mode),
+                    None => DrawViewport::for_export(&frame_scene, w, h),
+                };
+                preload_scene_bubble_sprites(&frame_scene, &vp_s, font, &mut raw_text_cache)?;
+                let mut frame_end = shot.scene.clone();
+                frame_end.camera = shot.camera_end.clone();
+                let vp_e = match options.framing_override {
+                    Some(mode) => DrawViewport::for_export_with_mode(&frame_end, w, h, mode),
+                    None => DrawViewport::for_export(&frame_end, w, h),
+                };
+                preload_scene_bubble_sprites(&frame_end, &vp_e, font, &mut raw_text_cache)?;
+            }
+            true
+        } else {
+            false
+        }
+    } else {
+        false
+    };
+    let text_cache = Arc::new(raw_text_cache);
+
+    // 5. Subtitle filters (bottom-anchored static text, burned ONLY when subtitle_font_path or explicit override provided)
     let mut temp_texts = TempTextFiles::new();
-    let sub_font = story
-        .subtitle_font_path
-        .as_deref()
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-        .map(|s| resolve_asset_path(s, options.project_dir.as_deref()))
-        .filter(|p| p.is_file())
-        .or_else(|| options.unicode_font_override.clone())
-        .or_else(|| {
-            // Only fall back to system Unicode font if story actually contains subtitles and caller didn't clear it
-            if story.subtitle_font_path.is_some() {
-                None
-            } else {
-                discover_unicode_font()
-            }
-        });
-
-    let mut vf_parts = if let Some(ref fp) = sub_font {
-        if story.shots.iter().any(|s| {
-            s.subtitle
-                .as_deref()
-                .map(str::trim)
-                .filter(|t| !t.is_empty())
-                .is_some()
-        }) {
-            // Only burn subtitles automatically when subtitle_font_path was explicitly configured or override supplied
-            if story.subtitle_font_path.is_some() || options.unicode_font_override.is_some() {
-                build_subtitle_textfile_filters(story, &shot_ranges, fps, h, fp, &mut temp_texts)?
-            } else {
-                Vec::new()
-            }
+    let vf_parts = if has_subtitles
+        && (story.subtitle_font_path.is_some() || options.unicode_font_override.is_some())
+    {
+        if let Some(ref fp) = validated_font {
+            build_subtitle_textfile_filters(story, &shot_ranges, fps, h, fp, &mut temp_texts)?
         } else {
             Vec::new()
         }
@@ -298,37 +317,14 @@ pub fn export_story_mp4_verified(
         Vec::new()
     };
 
-    // Also render HarfBuzz-shaped Unicode/Hindi speech bubbles for every shot!
-    let bubble_font = sub_font.clone().or_else(discover_unicode_font);
-    let any_shot_bubbles = story.shots.iter().any(|s| {
-        s.scene
-            .characters
-            .iter()
-            .any(|c| c.show_bubble && !c.speech_text.trim().is_empty())
-    });
-    let use_ffmpeg_bubble_text = any_shot_bubbles && bubble_font.is_some();
-    if use_ffmpeg_bubble_text {
-        let font = bubble_font.as_deref().unwrap();
-        for (shot, &(shot_start_frame, frames)) in story.shots.iter().zip(shot_ranges.iter()) {
-            let t_start = shot_start_frame as f32 / fps as f32;
-            let t_end = (shot_start_frame + frames) as f32 / fps as f32;
-            let vp_start = match options.framing_override {
-                Some(mode) => DrawViewport::for_export_with_mode(&shot.scene, w, h, mode),
-                None => DrawViewport::for_export(&shot.scene, w, h),
-            };
-            let bfilters = build_scene_bubble_filters(
-                &shot.scene,
-                &vp_start,
-                font,
-                t_start,
-                t_end,
-                &mut temp_texts,
-            )?;
-            vf_parts.extend(bfilters);
-        }
+    // 6. Preload ALL unique images across ALL shots once into an immutable Arc<ImageCache>
+    let mut raw_cache = ImageCache::default();
+    for shot in &story.shots {
+        raw_cache.preload_scene_from(&shot.scene, options.project_dir.as_deref());
     }
+    let cache = Arc::new(raw_cache);
 
-    // 6. Build FFmpeg command targeting an owned sibling temp file
+    // 7. Build FFmpeg command targeting an owned sibling temp file
     let temp_out = temp_sibling_path(output_path, "story");
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
@@ -407,8 +403,11 @@ pub fn export_story_mp4_verified(
     let mut total_written = 0usize;
     let mut write_err: Option<String> = None;
 
-    for (shot, &(shot_start_frame, frames)) in story.shots.iter().zip(shot_ranges.iter()) {
+    for (shot_idx, (shot, &(shot_start_frame, frames))) in
+        story.shots.iter().zip(shot_ranges.iter()).enumerate()
+    {
         let dur = shot.duration.max(0.2);
+        let orig_frames = ((shot_ranges[shot_idx].1).min(exact_frame_count(dur, fps))).max(1);
         let shot_start_sec = shot_start_frame as f32 / fps as f32;
         let mut batch_start = 0usize;
 
@@ -429,20 +428,30 @@ pub fn export_story_mp4_verified(
             let batch_len = (frames - batch_start).min(workers);
             let active_canvases = &mut canvases[..batch_len];
             let cache_ref = Arc::clone(&cache);
+            let tcache_ref = Arc::clone(&text_cache);
             let framing_override = options.framing_override;
+            let draw_bmp = !use_text_sprites;
 
             std::thread::scope(|s| {
                 for (offset, canvas) in active_canvases.iter_mut().enumerate() {
                     let frame_idx = batch_start + offset;
-                    let local_t = ((frame_idx as f32) / fps as f32).min(dur);
-                    let frac = if frames > 1 {
+                    // When ExtendToAudio holds the final shot past its authored duration,
+                    // clamp `local_t` and `frac` cleanly to hold the last valid animation frame!
+                    let clamped_idx = frame_idx.min(orig_frames.saturating_sub(1));
+                    let local_t = ((clamped_idx as f32) / fps as f32).min(dur);
+                    let frac = if orig_frames > 1 {
                         Easing::Smooth
-                            .apply((frame_idx as f32 / (frames - 1) as f32).clamp(0.0, 1.0))
+                            .apply((clamped_idx as f32 / (orig_frames - 1) as f32).clamp(0.0, 1.0))
                     } else {
-                        0.0
+                        1.0
                     };
-                    let gtime = shot_start_sec + local_t;
+                    let gtime = shot_start_sec + ((frame_idx as f32) / fps as f32);
                     let c_ref = &cache_ref;
+                    let tc_ref = if use_text_sprites {
+                        Some(tcache_ref.as_ref())
+                    } else {
+                        None
+                    };
 
                     s.spawn(move || {
                         let mut frame_scene = shot.scene.clone();
@@ -472,14 +481,18 @@ pub fn export_story_mp4_verified(
                             gtime,
                             c_ref,
                             &vp,
-                            !use_ffmpeg_bubble_text,
+                            tc_ref,
+                            draw_bmp,
                         );
 
                         let mut brightness = 1.0_f32;
                         if shot.fade_in > 0.01 && local_t < shot.fade_in {
                             brightness = brightness.min((local_t / shot.fade_in).clamp(0.0, 1.0));
                         }
-                        if shot.fade_out > 0.01 && dur - local_t < shot.fade_out {
+                        if frame_idx < orig_frames
+                            && shot.fade_out > 0.01
+                            && dur - local_t < shot.fade_out
+                        {
                             brightness =
                                 brightness.min(((dur - local_t) / shot.fade_out).clamp(0.0, 1.0));
                         }
@@ -546,7 +559,7 @@ pub fn export_story_mp4_verified(
         return Err(format!("ffmpeg exited with {status}: {tail}"));
     }
 
-    // 7. Post-export verification via FFprobe before promoting temp -> output_path
+    // 8. Post-export verification via FFprobe before promoting temp -> output_path
     let verification =
         match verify_mp4_output(&temp_out, w, h, fps, total_frames, audio_filter.is_some()) {
             Ok(v) => v,
