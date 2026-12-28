@@ -264,6 +264,39 @@ pub struct Prop {
     pub behind: bool,
 }
 
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Default)]
+pub enum FramingMode {
+    /// Uniformly fits the standard stage (`860x500`) inside the output frame.
+    #[default]
+    Fit,
+    /// Fills the output frame while preserving aspect ratio (great for portrait/shorts).
+    Fill,
+    /// Uses exact camera position and zoom with zero automatic aspect adjustment.
+    Manual,
+    /// Automatically frames visible characters tightly with balanced padding (ideal for 9:16 portrait).
+    CharacterFocus,
+}
+
+impl FramingMode {
+    #[allow(dead_code)]
+    pub const ALL: &'static [FramingMode] = &[
+        FramingMode::Fit,
+        FramingMode::Fill,
+        FramingMode::CharacterFocus,
+        FramingMode::Manual,
+    ];
+
+    #[allow(dead_code)]
+    pub fn label(self) -> &'static str {
+        match self {
+            FramingMode::Fit => "Fit",
+            FramingMode::Fill => "Fill",
+            FramingMode::CharacterFocus => "Character Focus",
+            FramingMode::Manual => "Manual",
+        }
+    }
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Camera2D {
     pub position: Vec2f,
@@ -284,7 +317,11 @@ pub enum ShapeKind {
     /// Limb-like rounded segment running along the bone's local +X axis.
     Capsule { width: f32 },
     /// Solid rounded rectangle centered at `offset`.
-    RoundedRect { width: f32, height: f32, radius: f32 },
+    RoundedRect {
+        width: f32,
+        height: f32,
+        radius: f32,
+    },
     /// Circle centered at `offset`.
     Circle { radius: f32 },
     /// Cartoon character head with eyes, hair style, and expressive mouth.
@@ -324,7 +361,10 @@ pub struct Bone {
 impl Bone {
     /// Clamps this bone's local rotation to its anatomical joint limits.
     pub fn clamp_rotation(&mut self) {
-        self.local.rotation = self.local.rotation.clamp(self.min_rotation, self.max_rotation);
+        self.local.rotation = self
+            .local
+            .rotation
+            .clamp(self.min_rotation, self.max_rotation);
     }
 
     /// Sets this bone's local rotation while respecting joint limits.
@@ -440,7 +480,9 @@ impl Character {
         self.root_position = self.rest_root_position;
         for bone in &mut self.bones {
             bone.local.position = bone.rest_position;
-            bone.local.rotation = bone.rest_rotation.clamp(bone.min_rotation, bone.max_rotation);
+            bone.local.rotation = bone
+                .rest_rotation
+                .clamp(bone.min_rotation, bone.max_rotation);
             bone.local.scale = Vec2f::ONE;
         }
         self.mouth_shape = MouthShape::Smile;
@@ -516,7 +558,12 @@ impl Character {
     /// Returns bone ids paired with their hierarchy depth for UI indentation.
     pub fn hierarchy_order(&self) -> Vec<(u32, usize)> {
         let mut out = Vec::new();
-        fn visit(char_ref: &Character, parent: Option<u32>, depth: usize, out: &mut Vec<(u32, usize)>) {
+        fn visit(
+            char_ref: &Character,
+            parent: Option<u32>,
+            depth: usize,
+            out: &mut Vec<(u32, usize)>,
+        ) {
             for bone in &char_ref.bones {
                 if bone.parent == parent {
                     out.push((bone.id, depth));
@@ -587,7 +634,13 @@ impl Character {
 
     /// Adds a custom 2-bone IK chain if both bones exist and `lower` is a child of `upper`.
     /// Returns `true` if added, `false` if invalid or duplicate.
-    pub fn add_ik_chain(&mut self, name: impl Into<String>, upper_id: u32, lower_id: u32, bend_sign: f32) -> bool {
+    pub fn add_ik_chain(
+        &mut self,
+        name: impl Into<String>,
+        upper_id: u32,
+        lower_id: u32,
+        bend_sign: f32,
+    ) -> bool {
         if upper_id == lower_id {
             return false;
         }
@@ -606,6 +659,70 @@ impl Character {
         self.ik_chains
             .push(IkChain::new(name, upper_id, lower_id, bend_sign));
         true
+    }
+
+    /// Validates skeleton structural integrity (duplicate IDs, missing parents, cycles,
+    /// invalid bone lengths, non-finite transforms). Returns empty `Vec` when healthy.
+    #[allow(dead_code)]
+    pub fn validate_rig(&self) -> Vec<String> {
+        let mut issues = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+        let mut parent_map = std::collections::HashMap::new();
+
+        for b in &self.bones {
+            if !seen.insert(b.id) {
+                issues.push(format!("Duplicate bone ID {} ('{}').", b.id, b.name));
+            }
+            parent_map.insert(b.id, b.parent);
+            if !b.length.is_finite() || b.length <= 0.0 {
+                issues.push(format!(
+                    "Bone {} ('{}') has invalid length {}.",
+                    b.id, b.name, b.length
+                ));
+            }
+            if !b.local.position.x.is_finite()
+                || !b.local.position.y.is_finite()
+                || !b.local.rotation.is_finite()
+                || !b.rest_position.x.is_finite()
+                || !b.rest_position.y.is_finite()
+                || !b.rest_rotation.is_finite()
+            {
+                issues.push(format!(
+                    "Bone {} ('{}') has non-finite transform values.",
+                    b.id, b.name
+                ));
+            }
+            if b.min_rotation > b.max_rotation {
+                issues.push(format!(
+                    "Bone {} ('{}') has inverted joint limits ({} > {}).",
+                    b.id, b.name, b.min_rotation, b.max_rotation
+                ));
+            }
+        }
+
+        for b in &self.bones {
+            if let Some(pid) = b.parent {
+                if !parent_map.contains_key(&pid) {
+                    issues.push(format!(
+                        "Bone {} ('{}') references missing parent ID {pid}.",
+                        b.id, b.name
+                    ));
+                }
+            }
+            let mut visited = std::collections::HashSet::new();
+            let mut cur = Some(b.id);
+            while let Some(cid) = cur {
+                if !visited.insert(cid) {
+                    issues.push(format!(
+                        "Circular parenting detected involving bone ID {cid}."
+                    ));
+                    break;
+                }
+                cur = parent_map.get(&cid).copied().flatten();
+            }
+        }
+
+        issues
     }
 
     /// Removes the IK chain at `index` if present.
@@ -688,6 +805,15 @@ pub struct Scene {
     /// When false, skips built-in procedural character shapes so pure custom sprites/drawings shine!
     #[serde(default = "default_true")]
     pub show_builtin_shapes: bool,
+    /// Output framing mode used during MP4 export (`Fit`, `Fill`, `CharacterFocus`, `Manual`).
+    #[serde(default)]
+    pub framing_mode: FramingMode,
+    /// Independent multi-track audio lanes on the shared scene timeline.
+    #[serde(default)]
+    pub audio_tracks: Vec<crate::audio::AudioTrack>,
+    /// Policy controlling final video duration relative to audio length.
+    #[serde(default)]
+    pub audio_duration_policy: crate::audio::AudioDurationPolicy,
 }
 
 impl Scene {
@@ -748,6 +874,11 @@ impl Scene {
 
     pub fn next_stroke_id(&self) -> u32 {
         self.strokes.iter().map(|s| s.id).max().unwrap_or(0) + 1
+    }
+
+    #[allow(dead_code)]
+    pub fn next_audio_track_id(&self) -> u32 {
+        self.audio_tracks.iter().map(|t| t.id).max().unwrap_or(0) + 1
     }
 
     pub fn character(&self, id: u32) -> Option<&Character> {
@@ -827,6 +958,9 @@ pub fn blank_scene() -> Scene {
         sprites: Vec::new(),
         strokes: Vec::new(),
         show_builtin_shapes: false,
+        framing_mode: FramingMode::Fit,
+        audio_tracks: Vec::new(),
+        audio_duration_policy: crate::audio::AudioDurationPolicy::PadToTimeline,
     }
 }
 
@@ -1349,6 +1483,9 @@ pub fn demo_scene() -> Scene {
         sprites: Vec::new(),
         strokes: Vec::new(),
         show_builtin_shapes: true,
+        framing_mode: FramingMode::Fit,
+        audio_tracks: Vec::new(),
+        audio_duration_policy: crate::audio::AudioDurationPolicy::PadToTimeline,
     }
 }
 
@@ -1395,10 +1532,38 @@ fn build_hand_rig(
 
     let specs: [(&str, f32, f32, f32, f32, f32); 5] = [
         ("Thumb", 9.0, thumb_sign * 9.5, thumb_sign * 0.88, 13.5, 6.2),
-        ("Index", 17.5, thumb_sign * 7.5, thumb_sign * 0.24, 15.5, 5.4),
-        ("Middle", 18.5, thumb_sign * 2.5, thumb_sign * 0.05, 17.5, 5.4),
-        ("Ring", 18.0, thumb_sign * -2.6, thumb_sign * -0.10, 16.0, 5.2),
-        ("Pinky", 16.0, thumb_sign * -7.4, thumb_sign * -0.28, 12.5, 4.7),
+        (
+            "Index",
+            17.5,
+            thumb_sign * 7.5,
+            thumb_sign * 0.24,
+            15.5,
+            5.4,
+        ),
+        (
+            "Middle",
+            18.5,
+            thumb_sign * 2.5,
+            thumb_sign * 0.05,
+            17.5,
+            5.4,
+        ),
+        (
+            "Ring",
+            18.0,
+            thumb_sign * -2.6,
+            thumb_sign * -0.10,
+            16.0,
+            5.2,
+        ),
+        (
+            "Pinky",
+            16.0,
+            thumb_sign * -7.4,
+            thumb_sign * -0.28,
+            12.5,
+            4.7,
+        ),
     ];
 
     let mut out = Vec::with_capacity(6);

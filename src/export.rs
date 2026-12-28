@@ -1,13 +1,28 @@
 use std::collections::BTreeMap;
-use std::io::Write;
-use std::path::Path;
+use std::io::{Read, Write};
+use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::time::Instant;
 
 use crate::anim::AnimationClip;
-use crate::draw_list::{build_scene_draw_list_with_sizes, resolve_sprite_corners, DrawCmd, DrawViewport};
-use crate::model::{ColorRgba, Scene, Vec2f};
+use crate::assets::{validate_scene_assets, AssetReport};
+use crate::audio::{
+    build_audio_filter_complex, collect_audio_tracks, AudioDurationPolicy, ResolvedAudioTrack,
+};
+use crate::draw_list::{
+    build_scene_draw_list_with_sizes, resolve_sprite_corners, DrawCmd, DrawViewport,
+};
+use crate::export_verify::{
+    check_ffmpeg_available, check_ffprobe_available, exact_frame_count, probe_audio_duration,
+    promote_temp_file, temp_sibling_path, verify_mp4_output, ExportVerification,
+};
+use crate::model::{ColorRgba, FramingMode, Scene, Vec2f};
 use crate::sprites::{sample_bilinear, ImageCache};
+use crate::unicode_text::{
+    contains_unicode_text, discover_unicode_font, escape_ffmpeg_path, estimate_bubble_size,
+};
 
 #[derive(Debug, Clone)]
 pub struct ExportConfig {
@@ -23,6 +38,133 @@ impl Default for ExportConfig {
             height: 720,
             fps: 30,
         }
+    }
+}
+
+/// Advanced options controlling asset enforcement, framing, audio policy, and cancellation.
+#[derive(Debug, Clone, Default)]
+pub struct ExportOptions {
+    pub project_dir: Option<PathBuf>,
+    pub allow_missing_assets: bool,
+    pub framing_override: Option<FramingMode>,
+    pub audio_policy_override: Option<AudioDurationPolicy>,
+    pub unicode_font_override: Option<PathBuf>,
+    pub cancel: Option<Arc<AtomicBool>>,
+}
+
+/// Verified export result containing expected vs actual FFprobe measurements.
+#[derive(Debug, Clone)]
+pub struct VerifiedExport {
+    #[allow(dead_code)]
+    pub frames: usize,
+    pub verification: ExportVerification,
+    #[allow(dead_code)]
+    pub asset_report: AssetReport,
+    pub elapsed_ms: u128,
+}
+
+/// Helper that spawns a thread to drain a child process stderr pipe to EOF (prevents deadlocks).
+pub(crate) fn spawn_stderr_drain<R: Read + Send + 'static>(
+    mut stderr: R,
+) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut buf = Vec::new();
+        let _ = stderr.read_to_end(&mut buf);
+        String::from_utf8_lossy(&buf).into_owned()
+    })
+}
+
+/// Helper creating temporary UTF-8 `textfile=` entries for FFmpeg HarfBuzz `drawtext` filters.
+pub(crate) struct TempTextFiles {
+    paths: Vec<PathBuf>,
+}
+
+impl TempTextFiles {
+    pub(crate) fn new() -> Self {
+        Self { paths: Vec::new() }
+    }
+
+    pub(crate) fn create(&mut self, text: &str, tag: &str) -> Result<PathBuf, String> {
+        let dummy = std::env::temp_dir().join("cm_drawtext.txt");
+        let p = temp_sibling_path(&dummy, tag);
+        std::fs::write(&p, text.as_bytes()).map_err(|e| {
+            format!(
+                "Failed writing temp subtitle text file {}: {e}",
+                p.display()
+            )
+        })?;
+        self.paths.push(p.clone());
+        Ok(p)
+    }
+}
+
+impl Drop for TempTextFiles {
+    fn drop(&mut self) {
+        for p in &self.paths {
+            let _ = std::fs::remove_file(p);
+        }
+    }
+}
+
+/// Builds FFmpeg `drawtext` filters for visible speech bubbles using shaped Unicode fonts.
+pub(crate) fn build_scene_bubble_filters(
+    scene: &Scene,
+    vp: &DrawViewport,
+    font_path: &Path,
+    start_sec: f32,
+    end_sec: f32,
+    temp_files: &mut TempTextFiles,
+) -> Result<Vec<String>, String> {
+    let mut filters = Vec::new();
+    let cmds = build_scene_draw_list_with_sizes(scene, start_sec, vp, |_| None);
+    let font_esc = escape_ffmpeg_path(font_path);
+    let mut idx = 0usize;
+
+    for cmd in cmds {
+        if let DrawCmd::SpeechBubble {
+            anchor,
+            text,
+            font_size,
+            ..
+        } = cmd
+        {
+            let trimmed = text.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let (_bw, bh, lines) = estimate_bubble_size(trimmed, font_size);
+            let wrapped = lines.join("\n");
+            let txt_path = temp_files.create(&wrapped, &format!("bbl{idx}"))?;
+            idx += 1;
+            let txt_esc = escape_ffmpeg_path(&txt_path);
+            let cx = anchor.x;
+            let cy = anchor.y - bh * 0.5;
+            let fs = font_size.round().clamp(12.0, 36.0) as u32;
+            filters.push(format!(
+                "drawtext=fontfile='{font_esc}':textfile='{txt_esc}':fontcolor=0x1e222a:fontsize={fs}:line_spacing=6:text_align=C:x={cx:.1}-text_w/2:y={cy:.1}-text_h/2:enable='between(t,{start_sec:.3},{end_sec:.3})'"
+            ));
+        }
+    }
+    Ok(filters)
+}
+
+/// Computes effective video duration applying `AudioDurationPolicy` against active audio tracks.
+pub(crate) fn resolve_target_duration(
+    timeline_duration: f32,
+    tracks: &[ResolvedAudioTrack],
+    policy: AudioDurationPolicy,
+) -> f32 {
+    let base = timeline_duration.max(0.2);
+    if policy == AudioDurationPolicy::ExtendToAudio {
+        let mut max_dur = base;
+        for tr in tracks {
+            if let Ok(adur) = probe_audio_duration(&tr.path) {
+                max_dur = max_dur.max(tr.offset_sec + adur);
+            }
+        }
+        max_dur
+    } else {
+        base
     }
 }
 
@@ -66,7 +208,8 @@ impl Canvas {
         }
         let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
         let inv = 1.0 - a;
-        self.pixels[idx] = (self.pixels[idx] as f32 * inv + color.r as f32 * a).clamp(0.0, 255.0) as u8;
+        self.pixels[idx] =
+            (self.pixels[idx] as f32 * inv + color.r as f32 * a).clamp(0.0, 255.0) as u8;
         self.pixels[idx + 1] =
             (self.pixels[idx + 1] as f32 * inv + color.g as f32 * a).clamp(0.0, 255.0) as u8;
         self.pixels[idx + 2] =
@@ -168,7 +311,17 @@ impl Canvas {
         }
     }
 
-    fn fill_tapered_capsule(&mut self, ax: f32, ay: f32, r1: f32, bx: f32, by: f32, r2: f32, color: ColorRgba) {
+    #[allow(clippy::too_many_arguments)]
+    fn fill_tapered_capsule(
+        &mut self,
+        ax: f32,
+        ay: f32,
+        r1: f32,
+        bx: f32,
+        by: f32,
+        r2: f32,
+        color: ColorRgba,
+    ) {
         let max_r = r1.max(r2);
         if max_r <= 0.1 {
             return;
@@ -365,7 +518,12 @@ impl Canvas {
                         self.blend_px(
                             x,
                             y,
-                            ColorRgba::rgba(sp[0] as u8, sp[1] as u8, sp[2] as u8, (sp[3] * op) as u8),
+                            ColorRgba::rgba(
+                                sp[0] as u8,
+                                sp[1] as u8,
+                                sp[2] as u8,
+                                (sp[3] * op) as u8,
+                            ),
                             1.0,
                         );
                     }
@@ -401,7 +559,11 @@ impl Canvas {
         let min_x = p0.x.min(p1.x).min(p2.x).floor().max(0.0) as i32;
         let min_y = p0.y.min(p1.y).min(p2.y).floor().max(0.0) as i32;
         let max_x = p0.x.max(p1.x).max(p2.x).ceil().min(self.width as f32 - 1.0) as i32;
-        let max_y = p0.y.max(p1.y).max(p2.y).ceil().min(self.height as f32 - 1.0) as i32;
+        let max_y =
+            p0.y.max(p1.y)
+                .max(p2.y)
+                .ceil()
+                .min(self.height as f32 - 1.0) as i32;
         if min_x > max_x || min_y > max_y {
             return;
         }
@@ -435,15 +597,15 @@ impl Canvas {
         }
     }
 
-    fn draw_speech_bubble(&mut self, anchor: Vec2f, text: &str, tail_dir: f32, font_size: f32) {
-        let scale = (font_size / 7.5).round().max(1.0) as i32;
-        let char_w = 6 * scale;
-        let char_h = 7 * scale;
-        let text_w = (text.chars().count() as i32 * char_w).max(char_w) as f32;
-        let pad_x = 14.0;
-        let pad_y = 9.0;
-        let bw = text_w + pad_x * 2.0;
-        let bh = char_h as f32 + pad_y * 2.0;
+    fn draw_speech_bubble(
+        &mut self,
+        anchor: Vec2f,
+        text: &str,
+        tail_dir: f32,
+        font_size: f32,
+        draw_bitmap_text: bool,
+    ) {
+        let (bw, bh, lines) = estimate_bubble_size(text, font_size);
         let cx = anchor.x;
         let cy = anchor.y - bh * 0.5;
         let ink = ColorRgba::rgb(42, 34, 48);
@@ -461,25 +623,36 @@ impl Canvas {
             bg,
         );
 
-        let text_col = ColorRgba::rgb(30, 34, 42);
-        let mut cursor_x = (cx - text_w * 0.5) as i32;
-        let top_y = (cy - char_h as f32 * 0.5) as i32;
-        for ch in text.chars() {
-            let glyph = glyph_5x7(ch);
-            for (row, bits) in glyph.into_iter().enumerate() {
-                for col in 0..5 {
-                    if (bits >> (4 - col)) & 1 == 1 {
-                        self.fill_rect(
-                            (cursor_x + col * scale) as f32,
-                            (top_y + row as i32 * scale) as f32,
-                            (cursor_x + (col + 1) * scale) as f32,
-                            (top_y + (row as i32 + 1) * scale) as f32,
-                            text_col,
-                        );
+        if draw_bitmap_text && !contains_unicode_text(text) {
+            let scale = (font_size / 8.5).round().max(1.0) as i32;
+            let char_w = 6 * scale;
+            let char_h = 7 * scale;
+            let line_h = char_h + scale * 2;
+            let total_h = (lines.len() as i32 * line_h).max(char_h);
+            let mut top_y = (cy - total_h as f32 * 0.5) as i32;
+            let text_col = ColorRgba::rgb(30, 34, 42);
+            for line in lines {
+                let text_w = (line.chars().count() as i32 * char_w).max(char_w);
+                let mut cursor_x = (cx - text_w as f32 * 0.5) as i32;
+                for ch in line.chars() {
+                    let glyph = glyph_5x7(ch);
+                    for (row, bits) in glyph.into_iter().enumerate() {
+                        for col in 0..5 {
+                            if (bits >> (4 - col)) & 1 == 1 {
+                                self.fill_rect(
+                                    (cursor_x + col * scale) as f32,
+                                    (top_y + row as i32 * scale) as f32,
+                                    (cursor_x + (col + 1) * scale) as f32,
+                                    (top_y + (row as i32 + 1) * scale) as f32,
+                                    text_col,
+                                );
+                            }
+                        }
                     }
+                    cursor_x += char_w;
                 }
+                top_y += line_h;
             }
-            cursor_x += char_w;
         }
     }
 }
@@ -502,50 +675,136 @@ fn point_in_poly(x: f32, y: f32, pts: &[Vec2f]) -> bool {
 /// with zero external font crates or system dependencies.
 fn glyph_5x7(ch: char) -> [u8; 7] {
     match ch.to_ascii_uppercase() {
-        'A' => [0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'B' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110],
-        'C' => [0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110],
-        'D' => [0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100],
-        'E' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111],
-        'F' => [0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000],
-        'G' => [0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110],
-        'H' => [0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001],
-        'I' => [0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        'J' => [0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100],
-        'K' => [0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001],
-        'L' => [0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111],
-        'M' => [0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001],
-        'N' => [0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001],
-        'O' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'P' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000],
-        'Q' => [0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101],
-        'R' => [0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001],
-        'S' => [0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110],
-        'T' => [0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100],
-        'U' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110],
-        'V' => [0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100],
-        'W' => [0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001],
-        'X' => [0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001],
-        'Y' => [0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100],
-        'Z' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111],
-        '0' => [0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110],
-        '1' => [0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110],
-        '2' => [0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111],
-        '3' => [0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110],
-        '4' => [0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010],
-        '5' => [0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110],
-        '6' => [0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110],
-        '7' => [0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000],
-        '8' => [0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110],
-        '9' => [0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100],
-        '!' => [0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100],
-        '?' => [0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100],
-        '.' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100],
-        ',' => [0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000],
-        '-' => [0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000],
-        ':' => [0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000],
+        'A' => [
+            0b01110, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'B' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10001, 0b10001, 0b11110,
+        ],
+        'C' => [
+            0b01110, 0b10001, 0b10000, 0b10000, 0b10000, 0b10001, 0b01110,
+        ],
+        'D' => [
+            0b11100, 0b10010, 0b10001, 0b10001, 0b10001, 0b10010, 0b11100,
+        ],
+        'E' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b11111,
+        ],
+        'F' => [
+            0b11111, 0b10000, 0b10000, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'G' => [
+            0b01110, 0b10001, 0b10000, 0b10111, 0b10001, 0b10001, 0b01110,
+        ],
+        'H' => [
+            0b10001, 0b10001, 0b10001, 0b11111, 0b10001, 0b10001, 0b10001,
+        ],
+        'I' => [
+            0b01110, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        'J' => [
+            0b00111, 0b00010, 0b00010, 0b00010, 0b10010, 0b10010, 0b01100,
+        ],
+        'K' => [
+            0b10001, 0b10010, 0b10100, 0b11000, 0b10100, 0b10010, 0b10001,
+        ],
+        'L' => [
+            0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b10000, 0b11111,
+        ],
+        'M' => [
+            0b10001, 0b11011, 0b10101, 0b10101, 0b10001, 0b10001, 0b10001,
+        ],
+        'N' => [
+            0b10001, 0b11001, 0b10101, 0b10011, 0b10001, 0b10001, 0b10001,
+        ],
+        'O' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'P' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10000, 0b10000, 0b10000,
+        ],
+        'Q' => [
+            0b01110, 0b10001, 0b10001, 0b10001, 0b10101, 0b10010, 0b01101,
+        ],
+        'R' => [
+            0b11110, 0b10001, 0b10001, 0b11110, 0b10100, 0b10010, 0b10001,
+        ],
+        'S' => [
+            0b01111, 0b10000, 0b10000, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        'T' => [
+            0b11111, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'U' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        'V' => [
+            0b10001, 0b10001, 0b10001, 0b10001, 0b10001, 0b01010, 0b00100,
+        ],
+        'W' => [
+            0b10001, 0b10001, 0b10001, 0b10101, 0b10101, 0b11011, 0b10001,
+        ],
+        'X' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b01010, 0b10001, 0b10001,
+        ],
+        'Y' => [
+            0b10001, 0b10001, 0b01010, 0b00100, 0b00100, 0b00100, 0b00100,
+        ],
+        'Z' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b10000, 0b11111,
+        ],
+        '0' => [
+            0b01110, 0b10001, 0b10011, 0b10101, 0b11001, 0b10001, 0b01110,
+        ],
+        '1' => [
+            0b00100, 0b01100, 0b00100, 0b00100, 0b00100, 0b00100, 0b01110,
+        ],
+        '2' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b01000, 0b10000, 0b11111,
+        ],
+        '3' => [
+            0b11110, 0b00001, 0b00001, 0b01110, 0b00001, 0b00001, 0b11110,
+        ],
+        '4' => [
+            0b00010, 0b00110, 0b01010, 0b10010, 0b11111, 0b00010, 0b00010,
+        ],
+        '5' => [
+            0b11111, 0b10000, 0b11110, 0b00001, 0b00001, 0b10001, 0b01110,
+        ],
+        '6' => [
+            0b01110, 0b10000, 0b11110, 0b10001, 0b10001, 0b10001, 0b01110,
+        ],
+        '7' => [
+            0b11111, 0b00001, 0b00010, 0b00100, 0b01000, 0b01000, 0b01000,
+        ],
+        '8' => [
+            0b01110, 0b10001, 0b10001, 0b01110, 0b10001, 0b10001, 0b01110,
+        ],
+        '9' => [
+            0b01110, 0b10001, 0b10001, 0b01111, 0b00001, 0b00010, 0b01100,
+        ],
+        '!' => [
+            0b00100, 0b00100, 0b00100, 0b00100, 0b00100, 0b00000, 0b00100,
+        ],
+        '?' => [
+            0b01110, 0b10001, 0b00001, 0b00110, 0b00100, 0b00000, 0b00100,
+        ],
+        '.' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00000, 0b01100, 0b01100,
+        ],
+        ',' => [
+            0b00000, 0b00000, 0b00000, 0b00000, 0b00100, 0b00100, 0b01000,
+        ],
+        '-' => [
+            0b00000, 0b00000, 0b00000, 0b11111, 0b00000, 0b00000, 0b00000,
+        ],
+        ':' => [
+            0b00000, 0b00100, 0b00100, 0b00000, 0b00100, 0b00100, 0b00000,
+        ],
         ' ' => [0; 7],
-        _ => [0b00000, 0b00000, 0b01110, 0b01010, 0b01110, 0b00000, 0b00000],
+        _ => [
+            0b00000, 0b00000, 0b01110, 0b01010, 0b01110, 0b00000, 0b00000,
+        ],
     }
 }
 
@@ -563,7 +822,7 @@ pub(crate) fn apply_fade(rgba: &mut [u8], factor: f32) {
     if k >= 0.999 {
         return;
     }
-    for px in rgba.chunks_exact_mut(4) {
+    for px in rgba.as_chunks_mut::<4>().0 {
         px[0] = (px[0] as f32 * k) as u8;
         px[1] = (px[1] as f32 * k) as u8;
         px[2] = (px[2] as f32 * k) as u8;
@@ -588,28 +847,59 @@ pub(crate) fn render_frame_into(
     time_sec: f32,
     cache: &ImageCache,
 ) {
-    canvas.clear();
     let vp = DrawViewport::for_export(scene, canvas.width, canvas.height);
-    let cmds = build_scene_draw_list_with_sizes(scene, time_sec, &vp, |p| {
-        cache.get(p).map(|img| (img.width() as f32, img.height() as f32))
+    render_frame_into_vp(canvas, scene, time_sec, cache, &vp, true);
+}
+
+pub(crate) fn render_frame_into_vp(
+    canvas: &mut Canvas,
+    scene: &Scene,
+    time_sec: f32,
+    cache: &ImageCache,
+    vp: &DrawViewport,
+    draw_bitmap_text: bool,
+) {
+    canvas.clear();
+    let cmds = build_scene_draw_list_with_sizes(scene, time_sec, vp, |p| {
+        cache
+            .get(p)
+            .map(|img| (img.width() as f32, img.height() as f32))
     });
 
     for cmd in &cmds {
         match cmd {
-            DrawCmd::VerticalGradient { top, bottom } => canvas.fill_vertical_gradient(*top, *bottom),
+            DrawCmd::VerticalGradient { top, bottom } => {
+                canvas.fill_vertical_gradient(*top, *bottom)
+            }
             DrawCmd::BackgroundCover { path } => {
                 if let Some(img) = cache.get(path) {
                     canvas.blit_bg_cover(img);
                 }
             }
-            DrawCmd::Rect { x0, y0, x1, y1, fill, stroke, radius } => {
+            DrawCmd::Rect {
+                x0,
+                y0,
+                x1,
+                y1,
+                fill,
+                stroke,
+                radius,
+            } => {
                 if *radius > 0.5 {
                     let cx = (x0 + x1) * 0.5;
                     let cy = (y0 + y1) * 0.5;
                     let w = (x1 - x0).max(0.0);
                     let h = (y1 - y0).max(0.0);
                     if let Some((sw, sc)) = stroke {
-                        canvas.fill_oriented_rounded_rect(cx, cy, w + sw * 2.0, h + sw * 2.0, radius + sw, 0.0, *sc);
+                        canvas.fill_oriented_rounded_rect(
+                            cx,
+                            cy,
+                            w + sw * 2.0,
+                            h + sw * 2.0,
+                            radius + sw,
+                            0.0,
+                            *sc,
+                        );
                     }
                     canvas.fill_oriented_rounded_rect(cx, cy, w, h, *radius, 0.0, *fill);
                 } else {
@@ -619,15 +909,36 @@ pub(crate) fn render_frame_into(
                     canvas.fill_rect(*x0, *y0, *x1, *y1, *fill);
                 }
             }
-            DrawCmd::OrientedRoundedRect { center, width, height, radius, rotation, fill, stroke } => {
+            DrawCmd::OrientedRoundedRect {
+                center,
+                width,
+                height,
+                radius,
+                rotation,
+                fill,
+                stroke,
+            } => {
                 if let Some((sw, sc)) = stroke {
                     canvas.fill_oriented_rounded_rect(
-                        center.x, center.y, width + sw * 2.0, height + sw * 2.0, radius + sw, *rotation, *sc,
+                        center.x,
+                        center.y,
+                        width + sw * 2.0,
+                        height + sw * 2.0,
+                        radius + sw,
+                        *rotation,
+                        *sc,
                     );
                 }
-                canvas.fill_oriented_rounded_rect(center.x, center.y, *width, *height, *radius, *rotation, *fill);
+                canvas.fill_oriented_rounded_rect(
+                    center.x, center.y, *width, *height, *radius, *rotation, *fill,
+                );
             }
-            DrawCmd::Circle { center, radius, fill, stroke } => {
+            DrawCmd::Circle {
+                center,
+                radius,
+                fill,
+                stroke,
+            } => {
                 if let Some(f) = fill {
                     canvas.fill_circle(center.x, center.y, *radius, *f);
                 }
@@ -635,13 +946,28 @@ pub(crate) fn render_frame_into(
                     canvas.stroke_circle(center.x, center.y, *radius, *sw, *sc);
                 }
             }
-            DrawCmd::Ellipse { center, rx, ry, fill } => {
+            DrawCmd::Ellipse {
+                center,
+                rx,
+                ry,
+                fill,
+            } => {
                 canvas.fill_ellipse(center.x, center.y, *rx, *ry, *fill);
             }
-            DrawCmd::TaperedCapsule { a, r1, b, r2, color } => {
+            DrawCmd::TaperedCapsule {
+                a,
+                r1,
+                b,
+                r2,
+                color,
+            } => {
                 canvas.fill_tapered_capsule(a.x, a.y, *r1, b.x, b.y, *r2, *color);
             }
-            DrawCmd::Polygon { points, fill, stroke } => {
+            DrawCmd::Polygon {
+                points,
+                fill,
+                stroke,
+            } => {
                 if let Some((sw, sc)) = stroke {
                     for i in 0..points.len() {
                         let a = points[i];
@@ -654,30 +980,54 @@ pub(crate) fn render_frame_into(
             DrawCmd::Line { a, b, width, color } => {
                 canvas.fill_capsule(a.x, a.y, b.x, b.y, (width * 0.5).max(0.5), *color);
             }
-            DrawCmd::Polyline { points, width, color } => {
+            DrawCmd::Polyline {
+                points,
+                width,
+                color,
+            } => {
                 let r = (width * 0.5).max(0.5);
                 for win in points.windows(2) {
                     canvas.fill_capsule(win[0].x, win[0].y, win[1].x, win[1].y, r, *color);
                 }
             }
-            DrawCmd::SpriteQuad { path, corners, opacity } => {
+            DrawCmd::SpriteQuad {
+                path,
+                corners,
+                opacity,
+            } => {
                 if let Some(img) = cache.get(path) {
                     canvas.blit_sprite_quad(img, corners, *opacity);
                 }
             }
-            DrawCmd::TexturedMesh { path, vertices, indices, opacity } => {
+            DrawCmd::TexturedMesh {
+                path,
+                vertices,
+                indices,
+                opacity,
+            } => {
                 if let Some(img) = cache.get(path) {
                     let vcount = vertices.len();
                     for &[i0, i1, i2] in indices {
                         let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
                         if a < vcount && b < vcount && c < vcount {
-                            canvas.draw_textured_triangle(img, vertices[a], vertices[b], vertices[c], *opacity);
+                            canvas.draw_textured_triangle(
+                                img,
+                                vertices[a],
+                                vertices[b],
+                                vertices[c],
+                                *opacity,
+                            );
                         }
                     }
                 }
             }
-            DrawCmd::SpeechBubble { anchor, text, tail_dir, font_size } => {
-                canvas.draw_speech_bubble(*anchor, text, *tail_dir, *font_size);
+            DrawCmd::SpeechBubble {
+                anchor,
+                text,
+                tail_dir,
+                font_size,
+            } => {
+                canvas.draw_speech_bubble(*anchor, text, *tail_dir, *font_size, draw_bitmap_text);
             }
         }
     }
@@ -697,6 +1047,7 @@ pub fn apply_character_clips(
 }
 
 /// Renders a single-clip animation straight to `.mp4` (backwards-compatible wrapper around `export_mp4_multi`).
+#[allow(dead_code)]
 pub fn export_mp4(
     scene: &Scene,
     clip: &AnimationClip,
@@ -718,7 +1069,8 @@ pub fn export_mp4(
 }
 
 /// Renders a scene with independent per-character animation clips (keyed by `character_id`)
-/// straight to an `.mp4` video via `ffmpeg` (H.264 `yuv420p`).
+/// straight to an `.mp4` video via `ffmpeg` (H.264 `yuv420p`), using default verified options.
+#[allow(dead_code)]
 pub fn export_mp4_multi(
     scene: &Scene,
     character_clips: &BTreeMap<u32, AnimationClip>,
@@ -727,30 +1079,186 @@ pub fn export_mp4_multi(
     output_path: &Path,
     config: &ExportConfig,
 ) -> Result<usize, String> {
+    let verified = export_mp4_verified(
+        scene,
+        character_clips,
+        duration,
+        audio_path,
+        output_path,
+        config,
+        &ExportOptions::default(),
+    )?;
+    Ok(verified.frames)
+}
+
+/// Full production MP4 exporter with:
+/// - Asset integrity pre-flight validation (blocks missing/corrupt files unless overridden)
+/// - Multi-track audio mixing with silence padding/trimming (never uses `-shortest`)
+/// - HarfBuzz-shaped Unicode/Hindi speech bubbles via discovered font + temp `textfile=`
+/// - Stderr draining thread (prevents pipe deadlocks and reveals real FFmpeg errors)
+/// - Atomic sibling temp file promotion ONLY after `ffprobe` post-export verification passes
+pub fn export_mp4_verified(
+    scene: &Scene,
+    character_clips: &BTreeMap<u32, AnimationClip>,
+    duration: f32,
+    audio_path: Option<&str>,
+    output_path: &Path,
+    config: &ExportConfig,
+    options: &ExportOptions,
+) -> Result<VerifiedExport, String> {
+    let started = Instant::now();
+    check_ffmpeg_available()?;
+    check_ffprobe_available()?;
+
     let w = config.width.max(160) & !1;
     let h = config.height.max(160) & !1;
     let fps = config.fps.clamp(1, 60);
-    let total_frames = ((duration.max(0.2) * fps as f32).ceil() as usize).max(1);
 
-    let mut cmd = Command::new("ffmpeg");
-    cmd.args([
-        "-y", "-f", "rawvideo", "-vcodec", "rawvideo", "-pix_fmt", "rgba",
-        "-s", &format!("{w}x{h}"), "-r", &fps.to_string(), "-i", "-",
-    ]);
-
-    let has_audio = audio_path
-        .map(|p| !p.trim().is_empty() && Path::new(p.trim()).exists())
-        .unwrap_or(false);
-    if has_audio {
-        if let Some(audio) = audio_path {
-            cmd.args(["-i", audio.trim(), "-c:a", "aac", "-shortest"]);
+    // Clone clip map with legacy explicit `audio_path` if supplied separately
+    let mut effective_clips = character_clips.clone();
+    if let Some(ap) = audio_path.map(str::trim).filter(|s| !s.is_empty()) {
+        let already = effective_clips
+            .values()
+            .any(|c| c.audio_path.as_deref().map(str::trim) == Some(ap));
+        if !already {
+            let mut extra = AnimationClip::new("_cli_audio", duration.max(0.5));
+            extra.audio_path = Some(ap.to_string());
+            effective_clips.insert(u32::MAX, extra);
         }
     }
 
+    // 1. Validate required assets before encoding
+    let asset_report =
+        validate_scene_assets(scene, &effective_clips, options.project_dir.as_deref());
+    if asset_report.has_blocking_errors() && !options.allow_missing_assets {
+        return Err(format!(
+            "Export blocked by missing/invalid assets:\n{}",
+            asset_report.summary()
+        ));
+    }
+
+    // 2. Resolve audio tracks and exact duration policy
+    let policy = options
+        .audio_policy_override
+        .unwrap_or(scene.audio_duration_policy);
+    let audio_tracks: Vec<ResolvedAudioTrack> = if policy == AudioDurationPolicy::Silent {
+        Vec::new()
+    } else {
+        collect_audio_tracks(
+            &scene.audio_tracks,
+            &effective_clips,
+            options.project_dir.as_deref(),
+        )
+        .into_iter()
+        .filter(|t| t.path.exists())
+        .collect()
+    };
+
+    let target_duration = resolve_target_duration(duration, &audio_tracks, policy);
+    let total_frames = exact_frame_count(target_duration, fps);
+    let exact_dur = total_frames as f64 / fps as f64;
+
+    // 3. Resolve framing viewport & Unicode font for speech bubbles
+    let vp = match options.framing_override {
+        Some(mode) => DrawViewport::for_export_with_mode(scene, w, h, mode),
+        None => DrawViewport::for_export(scene, w, h),
+    };
+    let unicode_font = options
+        .unicode_font_override
+        .clone()
+        .or_else(discover_unicode_font);
+    let has_visible_bubbles = scene
+        .characters
+        .iter()
+        .any(|c| c.show_bubble && !c.speech_text.trim().is_empty());
+    let has_unicode_bubble = scene
+        .characters
+        .iter()
+        .any(|c| c.show_bubble && contains_unicode_text(&c.speech_text));
+
+    if has_unicode_bubble && unicode_font.is_none() {
+        return Err(
+            "Speech bubble contains Hindi/Unicode text, but no Unicode/Devanagari font (.ttf/.otf/.ttc) was found on this system.".into()
+        );
+    }
+    let use_ffmpeg_bubble_text = has_visible_bubbles && unicode_font.is_some();
+
+    let mut temp_texts = TempTextFiles::new();
+    let bubble_filters = if use_ffmpeg_bubble_text {
+        let font = unicode_font.as_deref().unwrap();
+        build_scene_bubble_filters(scene, &vp, font, 0.0, exact_dur as f32, &mut temp_texts)?
+    } else {
+        Vec::new()
+    };
+
+    // 4. Preload images (resolving relative paths against project_dir)
+    let mut raw_cache = ImageCache::default();
+    raw_cache.preload_scene_from(scene, options.project_dir.as_deref());
+    let cache = Arc::new(raw_cache);
+
+    // 5. Build FFmpeg command writing to an owned sibling temp file (never overwrites target until verified!)
+    let temp_out = temp_sibling_path(output_path, "export");
+    let mut cmd = Command::new("ffmpeg");
     cmd.args([
-        "-c:v", "libx264", "-pix_fmt", "yuv420p", "-preset", "veryfast", "-crf", "20", "-movflags", "+faststart",
+        "-y",
+        "-f",
+        "rawvideo",
+        "-vcodec",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        &format!("{w}x{h}"),
+        "-r",
+        &fps.to_string(),
+        "-i",
+        "-",
     ]);
-    cmd.arg(output_path);
+
+    for tr in &audio_tracks {
+        cmd.arg("-i").arg(&tr.path);
+    }
+
+    let mut filter_complex_parts = Vec::new();
+    let video_out_label = if !bubble_filters.is_empty() {
+        filter_complex_parts.push(format!("[0:v]{}[vout]", bubble_filters.join(",")));
+        Some("[vout]")
+    } else {
+        None
+    };
+
+    let audio_filter = build_audio_filter_complex(&audio_tracks, 1, exact_dur as f32);
+    if let Some(ref af) = audio_filter {
+        filter_complex_parts.push(af.clone());
+    }
+
+    if !filter_complex_parts.is_empty() {
+        cmd.args(["-filter_complex", &filter_complex_parts.join(";")]);
+        cmd.args(["-map", video_out_label.unwrap_or("0:v")]);
+        if audio_filter.is_some() {
+            cmd.args(["-map", "[aout]"]);
+        }
+    }
+
+    if audio_filter.is_some() {
+        cmd.args(["-c:a", "aac", "-b:a", "192k", "-ar", "44100", "-ac", "2"]);
+    }
+
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-frames:v",
+        &total_frames.to_string(),
+        "-movflags",
+        "+faststart",
+    ]);
+    cmd.arg(&temp_out);
 
     let mut child = cmd
         .stdin(Stdio::piped())
@@ -759,25 +1267,36 @@ pub fn export_mp4_multi(
         .spawn()
         .map_err(|e| format!("Failed to start ffmpeg: {e}"))?;
 
+    let stderr_handle = child.stderr.take().map(spawn_stderr_drain);
     let mut stdin = child
         .stdin
         .take()
         .ok_or_else(|| "Could not open ffmpeg stdin".to_string())?;
 
-    // Preload all referenced PNG/JPG images once into an immutable Arc<ImageCache>
-    // so every worker thread reads them with zero copies and zero locking!
-    let mut raw_cache = ImageCache::default();
-    raw_cache.preload_scene(scene);
-    let cache = Arc::new(raw_cache);
-
     let workers = default_worker_count();
     let mut canvases: Vec<Canvas> = (0..workers).map(|_| Canvas::new(w, h)).collect();
     let mut batch_start = 0usize;
+    let mut write_err: Option<String> = None;
 
     while batch_start < total_frames {
+        if let Some(ref cancel) = options.cancel {
+            if cancel.load(Ordering::Relaxed) {
+                let _ = child.kill();
+                drop(stdin);
+                let _ = child.wait();
+                if let Some(h) = stderr_handle {
+                    let _ = h.join();
+                }
+                let _ = std::fs::remove_file(&temp_out);
+                return Err("Export cancelled by user.".into());
+            }
+        }
+
         let batch_len = (total_frames - batch_start).min(workers);
         let active_canvases = &mut canvases[..batch_len];
         let cache_ref = Arc::clone(&cache);
+        let clips_ref = &effective_clips;
+        let draw_bmp = !use_ffmpeg_bubble_text;
 
         std::thread::scope(|s| {
             for (offset, canvas) in active_canvases.iter_mut().enumerate() {
@@ -787,32 +1306,95 @@ pub fn export_mp4_multi(
 
                 s.spawn(move || {
                     let mut frame_scene = scene.clone();
-                    apply_character_clips(&mut frame_scene, character_clips, t);
-                    render_frame_into(canvas, &frame_scene, t, c_ref);
+                    apply_character_clips(&mut frame_scene, clips_ref, t);
+                    render_frame_into_vp(canvas, &frame_scene, t, c_ref, &vp, draw_bmp);
                 });
             }
         });
 
-        // Write rendered frames in exact sequential order into ffmpeg stdin
         for (offset, canvas) in active_canvases.iter().enumerate() {
             let frame_idx = batch_start + offset;
-            stdin
-                .write_all(canvas.as_bytes())
-                .map_err(|e| format!("Failed writing frame {frame_idx} to ffmpeg: {e}"))?;
+            if let Err(e) = stdin.write_all(canvas.as_bytes()) {
+                write_err = Some(format!(
+                    "Failed writing frame {frame_idx}/{total_frames} to ffmpeg: {e}"
+                ));
+                break;
+            }
+        }
+        if write_err.is_some() {
+            break;
         }
         batch_start += batch_len;
     }
 
     drop(stdin);
-    let out = child
-        .wait_with_output()
+    let status = child
+        .wait()
         .map_err(|e| format!("Failed waiting for ffmpeg: {e}"))?;
-    if !out.status.success() {
-        let err = String::from_utf8_lossy(&out.stderr);
-        return Err(format!("ffmpeg failed: {}", err.lines().last().unwrap_or("unknown error")));
+    let stderr_text = stderr_handle
+        .and_then(|h| h.join().ok())
+        .unwrap_or_default();
+
+    if let Some(we) = write_err {
+        let _ = std::fs::remove_file(&temp_out);
+        let tail: String = stderr_text
+            .lines()
+            .rev()
+            .take(4)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        return Err(if tail.is_empty() {
+            we
+        } else {
+            format!("{we} (ffmpeg: {tail})")
+        });
+    }
+    if !status.success() {
+        let _ = std::fs::remove_file(&temp_out);
+        let tail: String = stderr_text
+            .lines()
+            .rev()
+            .take(5)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+            .collect::<Vec<_>>()
+            .join(" | ");
+        return Err(format!("ffmpeg exited with {status}: {tail}"));
     }
 
-    Ok(total_frames)
+    // 6. Post-export FFprobe verification before promoting output!
+    let verification =
+        match verify_mp4_output(&temp_out, w, h, fps, total_frames, audio_filter.is_some()) {
+            Ok(v) => v,
+            Err(e) => {
+                let _ = std::fs::remove_file(&temp_out);
+                return Err(format!("Post-export verification failed: {e}"));
+            }
+        };
+    if !verification.passed {
+        let _ = std::fs::remove_file(&temp_out);
+        return Err(format!(
+            "Export failed verification checks:\n  {}",
+            verification.errors.join("\n  ")
+        ));
+    }
+
+    // 7. Atomic promotion: preserves previous valid export if anything failed above!
+    if let Err(e) = promote_temp_file(&temp_out, output_path) {
+        let _ = std::fs::remove_file(&temp_out);
+        return Err(e);
+    }
+
+    Ok(VerifiedExport {
+        frames: total_frames,
+        verification,
+        asset_report,
+        elapsed_ms: started.elapsed().as_millis(),
+    })
 }
 
 #[cfg(test)]
@@ -827,10 +1409,15 @@ mod tests {
         let buf = render_frame_rgba(&scene, 320, 180);
         assert_eq!(buf.len(), 320 * 180 * 4);
         let unique_samples: std::collections::HashSet<(u8, u8, u8)> = buf
-            .chunks_exact(4 * 37)
+            .as_chunks::<{ 4 * 37 }>()
+            .0
+            .iter()
             .map(|c| (c[0], c[1], c[2]))
             .collect();
-        assert!(unique_samples.len() > 8, "Rendered frame looks too flat/blank");
+        assert!(
+            unique_samples.len() > 8,
+            "Rendered frame looks too flat/blank"
+        );
     }
 
     #[test]
@@ -848,23 +1435,29 @@ mod tests {
         assert_eq!(cmds_t0.len(), cmds_t1.len());
 
         // SpeechBubble command MUST be emitted so both egui preview and MP4 render it
-        let has_bubble = cmds_t0.iter().any(|c| {
-            matches!(c, DrawCmd::SpeechBubble { text, .. } if text == "Namaste!")
-        });
+        let has_bubble = cmds_t0
+            .iter()
+            .any(|c| matches!(c, DrawCmd::SpeechBubble { text, .. } if text == "Namaste!"));
         assert!(has_bubble, "Expected SpeechBubble in unified draw list");
 
         // Foreground canopy circles (top-left/right dark leaves) must be emitted last
         let tail_has_canopy = cmds_t0.iter().rev().take(18).any(|c| {
             matches!(c, DrawCmd::Circle { fill: Some(col), .. } if col.r == 34 && col.g == 92 && col.b == 42)
         });
-        assert!(tail_has_canopy, "Expected foreground canopy at end of unified draw list");
+        assert!(
+            tail_has_canopy,
+            "Expected foreground canopy at end of unified draw list"
+        );
 
         // Headless rasterizer with bubble vs without bubble must produce distinct pixels
         let mut scene_no_bubble = scene.clone();
         scene_no_bubble.characters[0].show_bubble = false;
         let with_b = render_frame_rgba(&scene, 320, 180);
         let without_b = render_frame_rgba(&scene_no_bubble, 320, 180);
-        assert_ne!(with_b, without_b, "Speech bubble must visibly render in headless MP4 buffer");
+        assert_ne!(
+            with_b, without_b,
+            "Speech bubble must visibly render in headless MP4 buffer"
+        );
     }
 
     #[test]
@@ -940,7 +1533,11 @@ mod tests {
                 id: 1,
                 name: "Upper".into(),
                 parent: None,
-                local: Transform2D { position: Vec2f::ZERO, rotation: 0.0, scale: Vec2f::ONE },
+                local: Transform2D {
+                    position: Vec2f::ZERO,
+                    rotation: 0.0,
+                    scale: Vec2f::ONE,
+                },
                 length: 100.0,
                 rest_position: Vec2f::ZERO,
                 rest_rotation: 0.0,
@@ -953,7 +1550,11 @@ mod tests {
                 id: 2,
                 name: "Lower".into(),
                 parent: Some(1),
-                local: Transform2D { position: Vec2f::new(100.0, 0.0), rotation: 0.0, scale: Vec2f::ONE },
+                local: Transform2D {
+                    position: Vec2f::new(100.0, 0.0),
+                    rotation: 0.0,
+                    scale: Vec2f::ONE,
+                },
                 length: 100.0,
                 rest_position: Vec2f::new(100.0, 0.0),
                 rest_rotation: 0.0,

@@ -2,7 +2,9 @@ use std::collections::BTreeMap;
 
 use crate::anim::{AnimationClip, Keyframe};
 use crate::mesh2d::SpriteMesh;
-use crate::model::{Scene, SpriteLayer, Stroke2D, Vec2f};
+use crate::model::{
+    Camera2D, Character, IkChain, PlaceKind, Prop, Scene, SpriteLayer, Stroke2D, Vec2f,
+};
 
 pub const DEFAULT_MAX_HISTORY: usize = 100;
 
@@ -67,6 +69,39 @@ pub enum EditAction {
         index: usize,
         keyframe: Keyframe,
     },
+    #[allow(dead_code)]
+    SceneCamera {
+        before: Camera2D,
+        after: Camera2D,
+    },
+    ScenePlace {
+        before_place: PlaceKind,
+        after_place: PlaceKind,
+        before_bg: Option<String>,
+        after_bg: Option<String>,
+    },
+    AddProp {
+        prop: Prop,
+    },
+    DeleteProp {
+        index: usize,
+        prop: Prop,
+    },
+    AddCharacter {
+        character: Character,
+    },
+    DeleteCharacter {
+        index: usize,
+        character: Character,
+        removed_clip: Option<AnimationClip>,
+    },
+    DeleteBone {
+        char_id: u32,
+        bone: crate::model::Bone,
+        reparented_children: Vec<u32>,
+        removed_ik_chains: Vec<IkChain>,
+        before_meshes: Vec<(u32, Option<SpriteMesh>)>,
+    },
 }
 
 impl EditAction {
@@ -83,6 +118,13 @@ impl EditAction {
             EditAction::EraseStrokes { .. } => "erase strokes",
             EditAction::UpsertKeyframe { .. } => "edit keyframe",
             EditAction::DeleteKeyframe { .. } => "delete keyframe",
+            EditAction::SceneCamera { .. } => "camera edit",
+            EditAction::ScenePlace { .. } => "background change",
+            EditAction::AddProp { .. } => "add prop",
+            EditAction::DeleteProp { .. } => "delete prop",
+            EditAction::AddCharacter { .. } => "add character",
+            EditAction::DeleteCharacter { .. } => "delete character",
+            EditAction::DeleteBone { .. } => "delete bone",
         }
     }
 
@@ -93,14 +135,30 @@ impl EditAction {
         default_duration: f32,
     ) {
         match self {
-            EditAction::BonePose { char_id, bone_id, before_rot, before_pos, .. } => {
-                if let Some(b) = scene.character_mut(*char_id).and_then(|c| c.bone_mut(*bone_id)) {
+            EditAction::BonePose {
+                char_id,
+                bone_id,
+                before_rot,
+                before_pos,
+                ..
+            } => {
+                if let Some(b) = scene
+                    .character_mut(*char_id)
+                    .and_then(|c| c.bone_mut(*bone_id))
+                {
                     b.local.position = *before_pos;
                     b.set_rotation_clamped(*before_rot);
                     b.enforce_constraints();
                 }
             }
-            EditAction::IkPose { char_id, upper_id, upper_before, lower_id, lower_before, .. } => {
+            EditAction::IkPose {
+                char_id,
+                upper_id,
+                upper_before,
+                lower_id,
+                lower_before,
+                ..
+            } => {
                 if let Some(ch) = scene.character_mut(*char_id) {
                     if let Some(u) = ch.bone_mut(*upper_id) {
                         u.set_rotation_clamped(*upper_before);
@@ -112,7 +170,12 @@ impl EditAction {
                     }
                 }
             }
-            EditAction::CharacterRoot { char_id, before_pos, before_rest, .. } => {
+            EditAction::CharacterRoot {
+                char_id,
+                before_pos,
+                before_rest,
+                ..
+            } => {
                 if let Some(ch) = scene.character_mut(*char_id) {
                     ch.root_position = *before_pos;
                     ch.rest_root_position = *before_rest;
@@ -125,12 +188,18 @@ impl EditAction {
                 let idx = (*index).min(scene.sprites.len());
                 scene.sprites.insert(idx, sprite.clone());
             }
-            EditAction::MoveSprite { sprite_id, before_offset, .. } => {
+            EditAction::MoveSprite {
+                sprite_id,
+                before_offset,
+                ..
+            } => {
                 if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
                     sp.offset = *before_offset;
                 }
             }
-            EditAction::SetSpriteMesh { sprite_id, before, .. } => {
+            EditAction::SetSpriteMesh {
+                sprite_id, before, ..
+            } => {
                 if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
                     sp.mesh = before.clone();
                 }
@@ -146,7 +215,11 @@ impl EditAction {
                     scene.strokes.insert(pos, stroke);
                 }
             }
-            EditAction::UpsertKeyframe { char_id, prev, next } => {
+            EditAction::UpsertKeyframe {
+                char_id,
+                prev,
+                next,
+            } => {
                 let clip = clips
                     .entry(*char_id)
                     .or_insert_with(|| AnimationClip::new("Track", default_duration));
@@ -156,14 +229,85 @@ impl EditAction {
                     clip.remove_near(next.time, 0.025);
                 }
             }
-            EditAction::DeleteKeyframe { char_id, index, keyframe } => {
+            EditAction::DeleteKeyframe {
+                char_id,
+                index,
+                keyframe,
+            } => {
                 let clip = clips
                     .entry(*char_id)
                     .or_insert_with(|| AnimationClip::new("Track", default_duration));
                 let pos = (*index).min(clip.keyframes.len());
                 clip.keyframes.insert(pos, keyframe.clone());
-                clip.keyframes
-                    .sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+                clip.keyframes.sort_by(|a, b| {
+                    a.time
+                        .partial_cmp(&b.time)
+                        .unwrap_or(std::cmp::Ordering::Equal)
+                });
+            }
+            EditAction::SceneCamera { before, .. } => {
+                scene.camera = before.clone();
+            }
+            EditAction::ScenePlace {
+                before_place,
+                before_bg,
+                ..
+            } => {
+                scene.apply_place(*before_place);
+                scene.bg_image_path = before_bg.clone();
+            }
+            EditAction::AddProp { prop } => {
+                scene.props.retain(|p| p.id != prop.id);
+            }
+            EditAction::DeleteProp { index, prop } => {
+                let pos = (*index).min(scene.props.len());
+                scene.props.insert(pos, prop.clone());
+            }
+            EditAction::AddCharacter { character } => {
+                scene.characters.retain(|c| c.id != character.id);
+            }
+            EditAction::DeleteCharacter {
+                index,
+                character,
+                removed_clip,
+            } => {
+                let pos = (*index).min(scene.characters.len());
+                scene.characters.insert(pos, character.clone());
+                if let Some(c) = removed_clip {
+                    clips.insert(character.id, c.clone());
+                }
+            }
+            EditAction::DeleteBone {
+                char_id,
+                bone,
+                reparented_children,
+                removed_ik_chains,
+                before_meshes,
+            } => {
+                if let Some(ch) = scene.character_mut(*char_id) {
+                    if !ch.bones.iter().any(|b| b.id == bone.id) {
+                        ch.bones.push(bone.clone());
+                    }
+                    for &child_id in reparented_children {
+                        if let Some(child) = ch.bone_mut(child_id) {
+                            child.parent = Some(bone.id);
+                        }
+                    }
+                    for ik in removed_ik_chains {
+                        if !ch
+                            .ik_chains
+                            .iter()
+                            .any(|c| c.upper_id == ik.upper_id && c.lower_id == ik.lower_id)
+                        {
+                            ch.ik_chains.push(ik.clone());
+                        }
+                    }
+                }
+                for (sprite_id, mesh_opt) in before_meshes {
+                    if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
+                        sp.mesh = mesh_opt.clone();
+                    }
+                }
             }
         }
     }
@@ -175,14 +319,30 @@ impl EditAction {
         default_duration: f32,
     ) {
         match self {
-            EditAction::BonePose { char_id, bone_id, after_rot, after_pos, .. } => {
-                if let Some(b) = scene.character_mut(*char_id).and_then(|c| c.bone_mut(*bone_id)) {
+            EditAction::BonePose {
+                char_id,
+                bone_id,
+                after_rot,
+                after_pos,
+                ..
+            } => {
+                if let Some(b) = scene
+                    .character_mut(*char_id)
+                    .and_then(|c| c.bone_mut(*bone_id))
+                {
                     b.local.position = *after_pos;
                     b.set_rotation_clamped(*after_rot);
                     b.enforce_constraints();
                 }
             }
-            EditAction::IkPose { char_id, upper_id, upper_after, lower_id, lower_after, .. } => {
+            EditAction::IkPose {
+                char_id,
+                upper_id,
+                upper_after,
+                lower_id,
+                lower_after,
+                ..
+            } => {
                 if let Some(ch) = scene.character_mut(*char_id) {
                     if let Some(u) = ch.bone_mut(*upper_id) {
                         u.set_rotation_clamped(*upper_after);
@@ -194,7 +354,12 @@ impl EditAction {
                     }
                 }
             }
-            EditAction::CharacterRoot { char_id, after_pos, after_rest, .. } => {
+            EditAction::CharacterRoot {
+                char_id,
+                after_pos,
+                after_rest,
+                ..
+            } => {
                 if let Some(ch) = scene.character_mut(*char_id) {
                     ch.root_position = *after_pos;
                     ch.rest_root_position = *after_rest;
@@ -206,12 +371,18 @@ impl EditAction {
             EditAction::DeleteSprite { sprite, .. } => {
                 scene.sprites.retain(|s| s.id != sprite.id);
             }
-            EditAction::MoveSprite { sprite_id, after_offset, .. } => {
+            EditAction::MoveSprite {
+                sprite_id,
+                after_offset,
+                ..
+            } => {
                 if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
                     sp.offset = *after_offset;
                 }
             }
-            EditAction::SetSpriteMesh { sprite_id, after, .. } => {
+            EditAction::SetSpriteMesh {
+                sprite_id, after, ..
+            } => {
                 if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
                     sp.mesh = after.clone();
                 }
@@ -220,7 +391,9 @@ impl EditAction {
                 scene.strokes.push(stroke.clone());
             }
             EditAction::EraseStrokes { removed } => {
-                scene.strokes.retain(|s| !removed.iter().any(|(_, r)| r.id == s.id));
+                scene
+                    .strokes
+                    .retain(|s| !removed.iter().any(|(_, r)| r.id == s.id));
             }
             EditAction::UpsertKeyframe { char_id, next, .. } => {
                 let clip = clips
@@ -228,10 +401,42 @@ impl EditAction {
                     .or_insert_with(|| AnimationClip::new("Track", default_duration));
                 clip.upsert_keyframe(next.clone());
             }
-            EditAction::DeleteKeyframe { char_id, keyframe, .. } => {
+            EditAction::DeleteKeyframe {
+                char_id, keyframe, ..
+            } => {
                 if let Some(clip) = clips.get_mut(char_id) {
                     clip.remove_near(keyframe.time, 0.025);
                 }
+            }
+            EditAction::SceneCamera { after, .. } => {
+                scene.camera = after.clone();
+            }
+            EditAction::ScenePlace {
+                after_place,
+                after_bg,
+                ..
+            } => {
+                scene.apply_place(*after_place);
+                scene.bg_image_path = after_bg.clone();
+            }
+            EditAction::AddProp { prop } => {
+                scene.props.push(prop.clone());
+            }
+            EditAction::DeleteProp { prop, .. } => {
+                scene.props.retain(|p| p.id != prop.id);
+            }
+            EditAction::AddCharacter { character } => {
+                scene.characters.push(character.clone());
+            }
+            EditAction::DeleteCharacter { character, .. } => {
+                scene.characters.retain(|c| c.id != character.id);
+                clips.remove(&character.id);
+            }
+            EditAction::DeleteBone { char_id, bone, .. } => {
+                if let Some(ch) = scene.character_mut(*char_id) {
+                    ch.delete_bone(bone.id);
+                }
+                scene.sanitize_meshes_after_bone_delete(*char_id, bone.id);
             }
         }
     }
@@ -329,9 +534,17 @@ mod tests {
         // 1. BonePose
         let b_before = scene.characters[0].bone(7).unwrap().local.rotation;
         let b_pos = scene.characters[0].bone(7).unwrap().local.position;
-        scene.characters[0].bone_mut(7).unwrap().set_rotation_clamped(-1.1);
+        scene.characters[0]
+            .bone_mut(7)
+            .unwrap()
+            .set_rotation_clamped(-1.1);
         hist.push(EditAction::BonePose {
-            char_id: 1, bone_id: 7, before_rot: b_before, after_rot: -1.1, before_pos: b_pos, after_pos: b_pos,
+            char_id: 1,
+            bone_id: 7,
+            before_rot: b_before,
+            after_rot: -1.1,
+            before_pos: b_pos,
+            after_pos: b_pos,
         });
         assert_eq!(hist.undo(&mut scene, &mut clips, 3.0), Some("bone pose"));
         assert!((scene.characters[0].bone(7).unwrap().local.rotation - b_before).abs() < 1e-4);
@@ -341,11 +554,22 @@ mod tests {
         // 2. IkPose
         let u_b = scene.characters[0].bone(6).unwrap().local.rotation;
         let l_b = scene.characters[0].bone(7).unwrap().local.rotation;
-        scene.characters[0].bone_mut(6).unwrap().set_rotation_clamped(1.4);
-        scene.characters[0].bone_mut(7).unwrap().set_rotation_clamped(-0.8);
+        scene.characters[0]
+            .bone_mut(6)
+            .unwrap()
+            .set_rotation_clamped(1.4);
+        scene.characters[0]
+            .bone_mut(7)
+            .unwrap()
+            .set_rotation_clamped(-0.8);
         hist.push(EditAction::IkPose {
-            char_id: 1, upper_id: 6, upper_before: u_b, upper_after: 1.4,
-            lower_id: 7, lower_before: l_b, lower_after: -0.8,
+            char_id: 1,
+            upper_id: 6,
+            upper_before: u_b,
+            upper_after: 1.4,
+            lower_id: 7,
+            lower_before: l_b,
+            lower_after: -0.8,
         });
         assert_eq!(hist.undo(&mut scene, &mut clips, 3.0), Some("IK pose"));
         assert!((scene.characters[0].bone(6).unwrap().local.rotation - u_b).abs() < 1e-4);
@@ -358,7 +582,11 @@ mod tests {
         scene.characters[0].root_position = r1;
         scene.characters[0].rest_root_position = r1;
         hist.push(EditAction::CharacterRoot {
-            char_id: 1, before_pos: r0, after_pos: r1, before_rest: r0, after_rest: r1,
+            char_id: 1,
+            before_pos: r0,
+            after_pos: r1,
+            before_rest: r0,
+            after_rest: r1,
         });
         hist.undo(&mut scene, &mut clips, 3.0);
         assert_eq!(scene.characters[0].root_position, r0);
@@ -367,17 +595,27 @@ mod tests {
 
         // 4. Add/Move/Delete Sprite
         let sp = SpriteLayer {
-            id: 1, name: "Hat".into(), path: "hat.png".into(),
-            bone_id: Some(3), character_id: Some(1),
-            offset: Vec2f::ZERO, rotation: 0.0, scale: 1.0,
-            flip_x: false, opacity: 1.0, visible: true, z_order: 1,
+            id: 1,
+            name: "Hat".into(),
+            path: "hat.png".into(),
+            bone_id: Some(3),
+            character_id: Some(1),
+            offset: Vec2f::ZERO,
+            rotation: 0.0,
+            scale: 1.0,
+            flip_x: false,
+            opacity: 1.0,
+            visible: true,
+            z_order: 1,
             mesh: None,
         };
         scene.sprites.push(sp.clone());
         hist.push(EditAction::AddSprite { sprite: sp.clone() });
         scene.sprites[0].offset = Vec2f::new(15.0, -8.0);
         hist.push(EditAction::MoveSprite {
-            sprite_id: 1, before_offset: Vec2f::ZERO, after_offset: Vec2f::new(15.0, -8.0),
+            sprite_id: 1,
+            before_offset: Vec2f::ZERO,
+            after_offset: Vec2f::new(15.0, -8.0),
         });
         hist.undo(&mut scene, &mut clips, 3.0);
         assert_eq!(scene.sprites[0].offset, Vec2f::ZERO);
@@ -385,7 +623,10 @@ mod tests {
         assert_eq!(scene.sprites[0].offset, Vec2f::new(15.0, -8.0));
 
         let deleted = scene.sprites.remove(0);
-        hist.push(EditAction::DeleteSprite { index: 0, sprite: deleted });
+        hist.push(EditAction::DeleteSprite {
+            index: 0,
+            sprite: deleted,
+        });
         assert!(scene.sprites.is_empty());
         hist.undo(&mut scene, &mut clips, 3.0);
         assert_eq!(scene.sprites.len(), 1);
@@ -394,9 +635,13 @@ mod tests {
 
         // 5. Add / Erase Stroke
         let st = Stroke2D {
-            id: 1, bone_id: None, character_id: None,
-            color: ColorRgba::rgb(255, 0, 0), thickness: 4.0,
-            points: vec![Vec2f::ZERO, Vec2f::new(10.0, 10.0)], z_order: 1,
+            id: 1,
+            bone_id: None,
+            character_id: None,
+            color: ColorRgba::rgb(255, 0, 0),
+            thickness: 4.0,
+            points: vec![Vec2f::ZERO, Vec2f::new(10.0, 10.0)],
+            z_order: 1,
         };
         scene.strokes.push(st.clone());
         hist.push(EditAction::AddStroke { stroke: st.clone() });
@@ -412,15 +657,26 @@ mod tests {
 
         // 6. Upsert / Delete Keyframe
         let kf1 = Keyframe::capture(&scene.characters[0], 0.5, Easing::Smooth);
-        clips.entry(1).or_insert_with(|| AnimationClip::new("T", 3.0)).upsert_keyframe(kf1.clone());
-        hist.push(EditAction::UpsertKeyframe { char_id: 1, prev: None, next: kf1.clone() });
+        clips
+            .entry(1)
+            .or_insert_with(|| AnimationClip::new("T", 3.0))
+            .upsert_keyframe(kf1.clone());
+        hist.push(EditAction::UpsertKeyframe {
+            char_id: 1,
+            prev: None,
+            next: kf1.clone(),
+        });
         hist.undo(&mut scene, &mut clips, 3.0);
         assert!(clips[&1].keyframes.is_empty());
         hist.redo(&mut scene, &mut clips, 3.0);
         assert_eq!(clips[&1].keyframes.len(), 1);
 
         let del_kf = clips.get_mut(&1).unwrap().keyframes.remove(0);
-        hist.push(EditAction::DeleteKeyframe { char_id: 1, index: 0, keyframe: del_kf });
+        hist.push(EditAction::DeleteKeyframe {
+            char_id: 1,
+            index: 0,
+            keyframe: del_kf,
+        });
         assert!(clips[&1].keyframes.is_empty());
         hist.undo(&mut scene, &mut clips, 3.0);
         assert_eq!(clips[&1].keyframes.len(), 1);
@@ -474,7 +730,14 @@ mod tests {
             mesh: None,
         };
         let mut mesh = SpriteMesh::generate_grid(4, 4);
-        auto_bind_weights(&mut mesh, &sp, (100.0, 120.0), &scene.characters[0], &[2, 3], 40.0);
+        auto_bind_weights(
+            &mut mesh,
+            &sp,
+            (100.0, 120.0),
+            &scene.characters[0],
+            &[2, 3],
+            40.0,
+        );
         scene.sprites.push(sp);
 
         // Auto-Bind: None -> Some(mesh)
@@ -487,11 +750,17 @@ mod tests {
         assert!(scene.sprites[0].mesh.is_some());
 
         // Undo reverts to rigid quad (None)
-        assert_eq!(hist.undo(&mut scene, &mut clips, 3.0), Some("set sprite mesh"));
+        assert_eq!(
+            hist.undo(&mut scene, &mut clips, 3.0),
+            Some("set sprite mesh")
+        );
         assert!(scene.sprites[0].mesh.is_none());
 
         // Redo restores exact mesh
-        assert_eq!(hist.redo(&mut scene, &mut clips, 3.0), Some("set sprite mesh"));
+        assert_eq!(
+            hist.redo(&mut scene, &mut clips, 3.0),
+            Some("set sprite mesh")
+        );
         let restored = scene.sprites[0].mesh.as_ref().expect("mesh restored");
         assert_eq!(restored.cols, 4);
         assert_eq!(restored.rows, 4);
@@ -510,5 +779,72 @@ mod tests {
         assert!(scene.sprites[0].mesh.is_some());
         hist.redo(&mut scene, &mut clips, 3.0);
         assert!(scene.sprites[0].mesh.is_none());
+    }
+
+    #[test]
+    fn extended_history_restores_camera_place_prop_character_and_bone_dependents() {
+        let mut scene = demo_scene();
+        let mut clips = BTreeMap::new();
+        let mut hist = History::default();
+
+        // Camera undo/redo
+        let cam_before = scene.camera.clone();
+        let cam_after = Camera2D {
+            position: Vec2f::new(40.0, -20.0),
+            zoom: 1.5,
+        };
+        scene.camera = cam_after.clone();
+        hist.push(EditAction::SceneCamera {
+            before: cam_before.clone(),
+            after: cam_after.clone(),
+        });
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.camera.zoom, cam_before.zoom);
+        hist.redo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.camera.zoom, 1.5);
+
+        // Background/Place undo/redo
+        let prev_place = scene.place;
+        let prev_bg = scene.bg_image_path.clone();
+        scene.apply_place(PlaceKind::NightForest);
+        scene.bg_image_path = Some("bg.png".into());
+        hist.push(EditAction::ScenePlace {
+            before_place: prev_place,
+            after_place: PlaceKind::NightForest,
+            before_bg: prev_bg,
+            after_bg: Some("bg.png".into()),
+        });
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.place, prev_place);
+        assert!(scene.bg_image_path.is_none());
+
+        // Delete bone restores IK chain dependent reference!
+        let ch = &mut scene.characters[0];
+        let bone_7 = ch.bone(7).unwrap().clone();
+        let reparented: Vec<u32> = ch
+            .bones
+            .iter()
+            .filter(|b| b.parent == Some(7))
+            .map(|b| b.id)
+            .collect();
+        let iks: Vec<IkChain> = ch
+            .ik_chains
+            .iter()
+            .filter(|c| c.upper_id == 7 || c.lower_id == 7)
+            .cloned()
+            .collect();
+        assert_eq!(iks.len(), 1);
+        assert!(ch.delete_bone(7));
+        assert_eq!(ch.ik_chains.len(), 3);
+        hist.push(EditAction::DeleteBone {
+            char_id: 1,
+            bone: bone_7,
+            reparented_children: reparented,
+            removed_ik_chains: iks,
+            before_meshes: vec![],
+        });
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert!(scene.characters[0].bone(7).is_some());
+        assert_eq!(scene.characters[0].ik_chains.len(), 4);
     }
 }

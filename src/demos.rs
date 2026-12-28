@@ -79,6 +79,9 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
         sprites: Vec::new(),
         strokes: Vec::new(),
         show_builtin_shapes: true,
+        framing_mode: crate::model::FramingMode::Fit,
+        audio_tracks: Vec::new(),
+        audio_duration_policy: crate::audio::AudioDurationPolicy::PadToTimeline,
     };
 
     let mut ramesh = preset_ramesh(1, Vec2f::new(-55.0, 46.0));
@@ -157,12 +160,19 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
         fade_in: 0.35,
         fade_out: 0.25,
         subtitle: Some("आइए आइए! जंगल ढाबा का गरम खाना!".into()),
+        audio_tracks: Vec::new(),
     };
 
     let mut scene2 = base_scene;
     scene2.characters[1].expression = Expression::Happy;
-    scene2.characters[1].bone_mut(6).unwrap().set_rotation_clamped(2.45);
-    scene2.characters[1].bone_mut(7).unwrap().set_rotation_clamped(-0.55);
+    scene2.characters[1]
+        .bone_mut(6)
+        .unwrap()
+        .set_rotation_clamped(2.45);
+    scene2.characters[1]
+        .bone_mut(7)
+        .unwrap()
+        .set_rotation_clamped(-0.55);
     let mut ramesh_clip2 = demo_talk_clip(&ramesh);
     ramesh_clip2.duration = 2.2;
     for kf in &mut ramesh_clip2.keyframes {
@@ -189,12 +199,15 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
         fade_in: 0.25,
         fade_out: 0.35,
         subtitle: Some("स्वाद ऐसा कि याद रहे!".into()),
+        audio_tracks: Vec::new(),
     };
 
     StoryFile {
         version: 1,
         title: "Jungle Dhaba".into(),
         subtitle_font_path: None,
+        audio_tracks: Vec::new(),
+        audio_duration_policy: crate::audio::AudioDurationPolicy::PadToTimeline,
         shots: vec![shot1, shot2],
     }
 }

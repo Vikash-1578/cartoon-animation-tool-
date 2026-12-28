@@ -1,8 +1,13 @@
 use std::collections::{HashMap, HashSet};
 
-use eframe::egui::{self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions, Vec2};
+use eframe::egui::{
+    self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle,
+    TextureOptions, Vec2,
+};
 
-use crate::draw_list::{build_scene_draw_list_with_sizes, resolve_sprite_corners, DrawCmd, DrawViewport};
+use crate::draw_list::{
+    build_scene_draw_list_with_sizes, resolve_sprite_corners, DrawCmd, DrawViewport,
+};
 use crate::mesh2d::{deform_mesh_world, solve_rest_fk_local};
 use crate::model::{Character, ColorRgba, Scene, Vec2f};
 use crate::rig::{ik_effector_world, solve_fk, WorldTransform};
@@ -31,13 +36,19 @@ pub struct TextureCache {
 }
 
 impl TextureCache {
-    pub fn get_or_load(&mut self, ctx: &egui::Context, path: &str) -> Option<&TextureHandle> {
+    pub fn get_or_load_from(
+        &mut self,
+        ctx: &egui::Context,
+        path: &str,
+        project_dir: Option<&std::path::Path>,
+    ) -> Option<&TextureHandle> {
         let key = path.trim().to_string();
         if key.is_empty() {
             return None;
         }
         if !self.textures.contains_key(&key) {
-            let handle = load_rgba_image(std::path::Path::new(&key)).ok().map(|rgba| {
+            let resolved = crate::assets::resolve_asset_path(&key, project_dir);
+            let handle = load_rgba_image(&resolved).ok().map(|rgba| {
                 let size = [rgba.width() as usize, rgba.height() as usize];
                 let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
                 ctx.load_texture(key.clone(), color_img, TextureOptions::LINEAR)
@@ -45,6 +56,10 @@ impl TextureCache {
             self.textures.insert(key.clone(), handle);
         }
         self.textures.get(&key).and_then(|o| o.as_ref())
+    }
+
+    pub fn get_or_load(&mut self, ctx: &egui::Context, path: &str) -> Option<&TextureHandle> {
+        self.get_or_load_from(ctx, path, None)
     }
 
     pub fn invalidate(&mut self, path: &str) {
@@ -209,7 +224,12 @@ pub fn draw_scene(
                     view.world_to_screen(wp)
                 };
                 painter.add(Shape::closed_line(
-                    vec![xform(-hw, -hh), xform(hw, -hh), xform(hw, hh), xform(-hw, hh)],
+                    vec![
+                        xform(-hw, -hh),
+                        xform(hw, -hh),
+                        xform(hw, hh),
+                        xform(-hw, hh),
+                    ],
                     Stroke::new(2.0_f32, Color32::from_rgb(255, 196, 48)),
                 ));
             }
@@ -221,7 +241,14 @@ pub fn draw_scene(
         if let Some(character) = scene.characters.iter().find(|c| c.id == active_id) {
             let world = solve_fk(character);
             if show_bones {
-                draw_bones(painter, character, &world, view, selected_bone, show_detail_bones);
+                draw_bones(
+                    painter,
+                    character,
+                    &world,
+                    view,
+                    selected_bone,
+                    show_detail_bones,
+                );
             }
             if show_ik {
                 draw_ik_handles(painter, character, &world, view, active_ik, hovered_ik);
@@ -267,24 +294,54 @@ fn render_cmd(
                 painter.image(tex.id(), rect, uv, Color32::WHITE);
             }
         }
-        DrawCmd::Rect { x0, y0, x1, y1, fill, stroke, radius } => {
+        DrawCmd::Rect {
+            x0,
+            y0,
+            x1,
+            y1,
+            fill,
+            stroke,
+            radius,
+        } => {
             let r = Rect::from_min_max(Pos2::new(*x0, *y0), Pos2::new(*x1, *y1));
             painter.rect(r, *radius, to_color32(*fill), to_stroke(*stroke));
         }
-        DrawCmd::OrientedRoundedRect { center, width, height, radius, rotation, fill, stroke } => {
+        DrawCmd::OrientedRoundedRect {
+            center,
+            width,
+            height,
+            radius,
+            rotation,
+            fill,
+            stroke,
+        } => {
             let pts = rounded_rect_points(*width, *height, *radius, 4);
             let (s, c) = rotation.sin_cos();
             let spts: Vec<Pos2> = pts
                 .into_iter()
                 .map(|p| Pos2::new(center.x + p.x * c - p.y * s, center.y + p.x * s + p.y * c))
                 .collect();
-            painter.add(Shape::convex_polygon(spts, to_color32(*fill), to_stroke(*stroke)));
+            painter.add(Shape::convex_polygon(
+                spts,
+                to_color32(*fill),
+                to_stroke(*stroke),
+            ));
         }
-        DrawCmd::Circle { center, radius, fill, stroke } => {
+        DrawCmd::Circle {
+            center,
+            radius,
+            fill,
+            stroke,
+        } => {
             let c = to_pos2(*center);
             match (fill, stroke) {
                 (Some(f), Some((sw, sc))) => {
-                    painter.circle(c, *radius, to_color32(*f), Stroke::new(*sw, to_color32(*sc)));
+                    painter.circle(
+                        c,
+                        *radius,
+                        to_color32(*f),
+                        Stroke::new(*sw, to_color32(*sc)),
+                    );
                 }
                 (Some(f), None) => {
                     painter.circle_filled(c, *radius, to_color32(*f));
@@ -295,10 +352,25 @@ fn render_cmd(
                 (None, None) => {}
             }
         }
-        DrawCmd::Ellipse { center, rx, ry, fill } => {
-            painter.add(Shape::ellipse_filled(to_pos2(*center), Vec2::new(*rx, *ry), to_color32(*fill)));
+        DrawCmd::Ellipse {
+            center,
+            rx,
+            ry,
+            fill,
+        } => {
+            painter.add(Shape::ellipse_filled(
+                to_pos2(*center),
+                Vec2::new(*rx, *ry),
+                to_color32(*fill),
+            ));
         }
-        DrawCmd::TaperedCapsule { a, r1, b, r2, color } => {
+        DrawCmd::TaperedCapsule {
+            a,
+            r1,
+            b,
+            r2,
+            color,
+        } => {
             let p_a = to_pos2(*a);
             let p_b = to_pos2(*b);
             let d = p_b - p_a;
@@ -316,10 +388,18 @@ fn render_cmd(
             painter.circle_filled(p_a, *r1, col);
             painter.circle_filled(p_b, *r2, col);
         }
-        DrawCmd::Polygon { points, fill, stroke } => {
+        DrawCmd::Polygon {
+            points,
+            fill,
+            stroke,
+        } => {
             if points.len() >= 3 {
                 let spts: Vec<Pos2> = points.iter().map(|&p| to_pos2(p)).collect();
-                painter.add(Shape::convex_polygon(spts, to_color32(*fill), to_stroke(*stroke)));
+                painter.add(Shape::convex_polygon(
+                    spts,
+                    to_color32(*fill),
+                    to_stroke(*stroke),
+                ));
             }
         }
         DrawCmd::Line { a, b, width, color } => {
@@ -330,29 +410,58 @@ fn render_cmd(
             painter.circle_filled(pa, width * 0.5, col);
             painter.circle_filled(pb, width * 0.5, col);
         }
-        DrawCmd::Polyline { points, width, color } => {
+        DrawCmd::Polyline {
+            points,
+            width,
+            color,
+        } => {
             if points.len() >= 2 {
                 let spts: Vec<Pos2> = points.iter().map(|&p| to_pos2(p)).collect();
                 painter.add(Shape::line(spts, Stroke::new(*width, to_color32(*color))));
             }
         }
-        DrawCmd::SpriteQuad { path, corners, opacity } => {
+        DrawCmd::SpriteQuad {
+            path,
+            corners,
+            opacity,
+        } => {
             if let Some(tex) = tex_cache.get_or_load(ctx, path) {
                 let ts = tex.size_vec2();
                 let resolved = resolve_sprite_corners(corners, ts.x, ts.y);
                 let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
                 let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
                 let mut mesh = Mesh::with_texture(tex.id());
-                mesh.vertices.push(egui::epaint::Vertex { pos: to_pos2(resolved[0]), uv: Pos2::new(0.0, 0.0), color: tint });
-                mesh.vertices.push(egui::epaint::Vertex { pos: to_pos2(resolved[1]), uv: Pos2::new(1.0, 0.0), color: tint });
-                mesh.vertices.push(egui::epaint::Vertex { pos: to_pos2(resolved[2]), uv: Pos2::new(1.0, 1.0), color: tint });
-                mesh.vertices.push(egui::epaint::Vertex { pos: to_pos2(resolved[3]), uv: Pos2::new(0.0, 1.0), color: tint });
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: to_pos2(resolved[0]),
+                    uv: Pos2::new(0.0, 0.0),
+                    color: tint,
+                });
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: to_pos2(resolved[1]),
+                    uv: Pos2::new(1.0, 0.0),
+                    color: tint,
+                });
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: to_pos2(resolved[2]),
+                    uv: Pos2::new(1.0, 1.0),
+                    color: tint,
+                });
+                mesh.vertices.push(egui::epaint::Vertex {
+                    pos: to_pos2(resolved[3]),
+                    uv: Pos2::new(0.0, 1.0),
+                    color: tint,
+                });
                 mesh.add_triangle(0, 1, 2);
                 mesh.add_triangle(0, 2, 3);
                 painter.add(Shape::mesh(mesh));
             }
         }
-        DrawCmd::TexturedMesh { path, vertices, indices, opacity } => {
+        DrawCmd::TexturedMesh {
+            path,
+            vertices,
+            indices,
+            opacity,
+        } => {
             if let Some(tex) = tex_cache.get_or_load(ctx, path) {
                 let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
                 let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
@@ -376,24 +485,52 @@ fn render_cmd(
                 }
             }
         }
-        DrawCmd::SpeechBubble { anchor, text, tail_dir, font_size } => {
+        DrawCmd::SpeechBubble {
+            anchor,
+            text,
+            tail_dir,
+            font_size,
+        } => {
             let font = egui::FontId::proportional(*font_size);
-            let galley = painter.layout_no_wrap(text.clone(), font, Color32::from_rgb(30, 34, 42));
-            let pad = Vec2::new(14.0, 9.0);
-            let bubble_size = galley.size() + pad * 2.0;
+            let (est_w, est_h, lines) = crate::unicode_text::estimate_bubble_size(text, *font_size);
+            let wrapped = lines.join("\n");
+            let galley = painter.layout_no_wrap(wrapped, font, Color32::from_rgb(30, 34, 42));
+            let pad = Vec2::new(16.0, 10.0);
+            let bubble_size = Vec2::new(
+                (galley.size().x + pad.x * 2.0).max(est_w * 0.92),
+                (galley.size().y + pad.y * 2.0).max(est_h * 0.88),
+            );
             let bubble_rect = Rect::from_center_size(
                 Pos2::new(anchor.x, anchor.y - bubble_size.y * 0.5),
                 bubble_size,
             );
             let bg = Color32::from_rgba_unmultiplied(255, 255, 255, 245);
-            painter.rect(bubble_rect, 12.0, bg, Stroke::new(2.0_f32, Color32::from_rgb(42, 34, 48)));
+            painter.rect(
+                bubble_rect,
+                12.0,
+                bg,
+                Stroke::new(2.0_f32, Color32::from_rgb(42, 34, 48)),
+            );
             let tail = vec![
-                Pos2::new(bubble_rect.center().x - tail_dir * 8.0, bubble_rect.bottom() - 1.0),
-                Pos2::new(bubble_rect.center().x - tail_dir * 18.0, bubble_rect.bottom() + 12.0),
-                Pos2::new(bubble_rect.center().x + tail_dir * 6.0, bubble_rect.bottom() - 1.0),
+                Pos2::new(
+                    bubble_rect.center().x - tail_dir * 8.0,
+                    bubble_rect.bottom() - 1.0,
+                ),
+                Pos2::new(
+                    bubble_rect.center().x - tail_dir * 18.0,
+                    bubble_rect.bottom() + 12.0,
+                ),
+                Pos2::new(
+                    bubble_rect.center().x + tail_dir * 6.0,
+                    bubble_rect.bottom() - 1.0,
+                ),
             ];
             painter.add(Shape::convex_polygon(tail, bg, Stroke::NONE));
-            painter.galley(bubble_rect.min + pad, galley, Color32::from_rgb(30, 34, 42));
+            let text_pos = Pos2::new(
+                bubble_rect.center().x - galley.size().x * 0.5,
+                bubble_rect.center().y - galley.size().y * 0.5,
+            );
+            painter.galley(text_pos, galley, Color32::from_rgb(30, 34, 42));
         }
     }
 }
@@ -419,14 +556,18 @@ fn rounded_rect_points(width: f32, height: f32, radius: f32, segs: usize) -> Vec
 }
 
 /// Hit-tests the character's IK target handles (`character.ik_chains`).
-pub fn hit_test_ik_handle(character: &Character, view: &ViewTransform, screen_pos: Pos2) -> Option<usize> {
+pub fn hit_test_ik_handle(
+    character: &Character,
+    view: &ViewTransform,
+    screen_pos: Pos2,
+) -> Option<usize> {
     let world = solve_fk(character);
     let pick_radius = (15.0 * view.zoom).clamp(12.0, 22.0);
     let mut best: Option<(usize, f32)> = None;
     for (idx, chain) in character.ik_chains.iter().enumerate() {
         if let Some(pos_w) = ik_effector_world(chain, &world, character) {
             let dist = view.world_to_screen(pos_w).distance(screen_pos);
-            if dist <= pick_radius && best.map_or(true, |(_, bd)| dist < bd) {
+            if dist <= pick_radius && best.is_none_or(|(_, bd)| dist < bd) {
                 best = Some((idx, dist));
             }
         }
@@ -447,7 +588,9 @@ pub fn hit_test_bone(
         if !show_detail_bones && is_detail_bone(bone.id) {
             continue;
         }
-        let Some(wt) = world.get(&bone.id) else { continue; };
+        let Some(wt) = world.get(&bone.id) else {
+            continue;
+        };
         let a = view.world_to_screen(wt.transform_point(Vec2f::ZERO));
         let b = view.world_to_screen(wt.tip(bone.length.max(10.0)));
         let dist = dist_point_to_segment(screen_pos, a, b);
@@ -458,7 +601,7 @@ pub fn hit_test_bone(
         } else {
             13.0
         };
-        if dist <= threshold && best.map_or(true, |(_, bd)| dist < bd) {
+        if dist <= threshold && best.is_none_or(|(_, bd)| dist < bd) {
             best = Some((bone.id, dist));
         }
     }
@@ -490,7 +633,9 @@ fn draw_bones(
             if !is_detail_bone(bone.id) {
                 continue;
             }
-            let Some(wt) = world.get(&bone.id) else { continue; };
+            let Some(wt) = world.get(&bone.id) else {
+                continue;
+            };
             let is_selected = selected_bone == Some(bone.id);
             let fill = if is_selected {
                 Color32::from_rgba_unmultiplied(255, 196, 48, 220)
@@ -518,7 +663,9 @@ fn draw_bones(
         if is_detail_bone(bone.id) {
             continue;
         }
-        let Some(wt) = world.get(&bone.id) else { continue; };
+        let Some(wt) = world.get(&bone.id) else {
+            continue;
+        };
         let is_selected = selected_bone == Some(bone.id);
         let fill = if is_selected {
             Color32::from_rgba_unmultiplied(255, 196, 48, 220)
@@ -534,7 +681,13 @@ fn draw_bones(
         let half_w = (len * 0.16).clamp(2.2, 10.0);
         let joint_r = ((len * 0.14).clamp(2.0, 6.0) * eff_zoom).clamp(2.0, 7.5);
         let stroke = Stroke::new(
-            if is_selected { 2.2_f32 } else if len < 22.0 { 1.0_f32 } else { 1.4_f32 },
+            if is_selected {
+                2.2_f32
+            } else if len < 22.0 {
+                1.0_f32
+            } else {
+                1.4_f32
+            },
             stroke_color,
         );
         let p0 = view.world_to_screen(wt.transform_point(Vec2f::ZERO));
@@ -555,11 +708,19 @@ fn draw_ik_handles(
     hovered_ik: Option<usize>,
 ) {
     for (idx, chain) in character.ik_chains.iter().enumerate() {
-        let Some(eff_world) = ik_effector_world(chain, world, character) else { continue; };
+        let Some(eff_world) = ik_effector_world(chain, world, character) else {
+            continue;
+        };
         let p = view.world_to_screen(eff_world);
         let is_active = active_ik == Some(idx);
         let is_hovered = hovered_ik == Some(idx);
-        let r = if is_active { 11.0 } else if is_hovered { 10.0 } else { 8.5 };
+        let r = if is_active {
+            11.0
+        } else if is_hovered {
+            10.0
+        } else {
+            8.5
+        };
         let fill = if is_active {
             Color32::from_rgba_unmultiplied(255, 112, 67, 215)
         } else if is_hovered {
@@ -573,7 +734,13 @@ fn draw_ik_handles(
             Color32::from_rgb(14, 92, 78)
         };
         painter.circle(p, r, fill, Stroke::new(2.0_f32, border));
-        painter.line_segment([Pos2::new(p.x - 4.0, p.y), Pos2::new(p.x + 4.0, p.y)], Stroke::new(1.3_f32, Color32::WHITE));
-        painter.line_segment([Pos2::new(p.x, p.y - 4.0), Pos2::new(p.x, p.y + 4.0)], Stroke::new(1.3_f32, Color32::WHITE));
+        painter.line_segment(
+            [Pos2::new(p.x - 4.0, p.y), Pos2::new(p.x + 4.0, p.y)],
+            Stroke::new(1.3_f32, Color32::WHITE),
+        );
+        painter.line_segment(
+            [Pos2::new(p.x, p.y - 4.0), Pos2::new(p.x, p.y + 4.0)],
+            Stroke::new(1.3_f32, Color32::WHITE),
+        );
     }
 }

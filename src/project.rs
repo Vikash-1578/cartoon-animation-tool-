@@ -1,6 +1,6 @@
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
@@ -73,7 +73,11 @@ impl ProjectFile {
         for c in self.character_clips.values() {
             d = d.max(c.duration);
         }
-        if d.is_finite() { d.max(0.5) } else { 3.0 }
+        if d.is_finite() {
+            d.max(0.5)
+        } else {
+            3.0
+        }
     }
 
     /// Ensures loaded data satisfies runtime invariants (joint limits, pinned neck, sorted keyframes).
@@ -92,8 +96,10 @@ impl ProjectFile {
     }
 
     pub fn from_json(text: &str) -> Result<Self, String> {
+        // Strip optional UTF-8 BOM (common when files are edited or written by PowerShell 5.1 on Windows).
+        let clean = text.strip_prefix('\u{FEFF}').unwrap_or(text);
         let mut project: Self =
-            serde_json::from_str(text).map_err(|e| format!("JSON parse error: {e}"))?;
+            serde_json::from_str(clean).map_err(|e| format!("JSON parse error: {e}"))?;
         if project.version == 0 || project.version > PROJECT_FORMAT_VERSION {
             return Err(format!(
                 "Unsupported project version: {} (expected <= {})",
@@ -115,11 +121,66 @@ fn sanitize_clip(clip: &mut AnimationClip) {
     for kf in &mut clip.keyframes {
         kf.time = kf.time.clamp(0.0, clip.duration);
     }
-    clip.keyframes
-        .sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+    clip.keyframes.sort_by(|a, b| {
+        a.time
+            .partial_cmp(&b.time)
+            .unwrap_or(std::cmp::Ordering::Equal)
+    });
 }
 
+/// Returns the backup path (`<file>.bak`) next to a project file.
+pub fn backup_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".bak");
+    PathBuf::from(os)
+}
+
+/// Returns the autosave recovery path (`<file>.autosave.json`) next to a project file.
+#[allow(dead_code)]
+pub fn autosave_path_for(path: &Path) -> PathBuf {
+    let mut os = path.as_os_str().to_os_string();
+    os.push(".autosave.json");
+    PathBuf::from(os)
+}
+
+/// Guards against accidentally overwriting binary media/source assets with project JSON.
+fn ensure_safe_project_target(path: &Path) -> Result<(), String> {
+    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
+        let lower = ext.to_ascii_lowercase();
+        if matches!(
+            lower.as_str(),
+            "png"
+                | "jpg"
+                | "jpeg"
+                | "wav"
+                | "mp3"
+                | "ogg"
+                | "flac"
+                | "mp4"
+                | "mov"
+                | "ttf"
+                | "otf"
+                | "ttc"
+        ) {
+            return Err(format!(
+                "Refusing to overwrite media asset '{}' with project JSON. Use a .cartoon.json path.",
+                path.display()
+            ));
+        }
+    }
+    Ok(())
+}
+
+/// Atomically saves a project file:
+/// 1. Protects against overwriting media assets.
+/// 2. Serializes & writes to a unique sibling temp file and syncs to disk.
+/// 3. Re-parses the temp file to guarantee validity before touching the existing project.
+/// 4. Backs up the previous valid file to `<path>.bak`.
+/// 5. Atomically promotes temp -> target.
+///
+/// A failed save NEVER destroys the previous valid project file.
 pub fn save_project(path: &Path, project: &ProjectFile) -> Result<(), String> {
+    ensure_safe_project_target(path)?;
     let json = project.to_json_pretty()?;
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
@@ -127,13 +188,95 @@ pub fn save_project(path: &Path, project: &ProjectFile) -> Result<(), String> {
                 .map_err(|e| format!("Could not create folder {}: {e}", parent.display()))?;
         }
     }
-    fs::write(path, json).map_err(|e| format!("Could not write {}: {e}", path.display()))
+
+    let tmp = crate::export_verify::temp_sibling_path(path, "save");
+    {
+        use std::io::Write;
+        let mut f = fs::File::create(&tmp)
+            .map_err(|e| format!("Could not create temp project file {}: {e}", tmp.display()))?;
+        if let Err(e) = f.write_all(json.as_bytes()).and_then(|()| f.sync_all()) {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!(
+                "Failed writing temp project file {}: {e}",
+                tmp.display()
+            ));
+        }
+    }
+
+    // Re-validate serialized temp file before replacing existing project
+    let check_text = match fs::read_to_string(&tmp) {
+        Ok(t) => t,
+        Err(e) => {
+            let _ = fs::remove_file(&tmp);
+            return Err(format!("Failed validating temp project file: {e}"));
+        }
+    };
+    if let Err(e) = ProjectFile::from_json(&check_text) {
+        let _ = fs::remove_file(&tmp);
+        return Err(format!("Refused to save invalid project JSON: {e}"));
+    }
+
+    // Preserve previous valid project as `.bak`
+    if path.is_file() {
+        let bak = backup_path_for(path);
+        let _ = fs::copy(path, &bak);
+    }
+
+    if let Err(e) = crate::export_verify::promote_temp_file(&tmp, path) {
+        let _ = fs::remove_file(&tmp);
+        return Err(e);
+    }
+
+    // Clear stale autosave file after explicit save succeeds
+    let autosave = autosave_path_for(path);
+    if autosave.exists() {
+        let _ = fs::remove_file(&autosave);
+    }
+    Ok(())
+}
+
+/// Checks if a newer autosave recovery file exists next to `path`.
+#[allow(dead_code)]
+pub fn has_recovery_file(path: &Path) -> Option<PathBuf> {
+    let p = autosave_path_for(path);
+    if p.is_file() {
+        Some(p)
+    } else {
+        None
+    }
 }
 
 pub fn load_project(path: &Path) -> Result<ProjectFile, String> {
-    let text = fs::read_to_string(path)
-        .map_err(|e| format!("Could not read {}: {e}", path.display()))?;
+    let text =
+        fs::read_to_string(path).map_err(|e| format!("Could not read {}: {e}", path.display()))?;
     ProjectFile::from_json(&text)
+}
+
+/// Attempts to recover a project from `<path>.autosave.json` or `<path>.bak` when primary load fails.
+#[allow(dead_code)]
+pub fn load_project_with_recovery(path: &Path) -> Result<(ProjectFile, Option<String>), String> {
+    match load_project(path) {
+        Ok(p) => Ok((p, None)),
+        Err(primary_err) => {
+            for (label, candidate) in [
+                ("autosave", autosave_path_for(path)),
+                ("backup (.bak)", backup_path_for(path)),
+            ] {
+                if candidate.is_file() {
+                    if let Ok(p) = load_project(&candidate) {
+                        return Ok((
+                            p,
+                            Some(format!(
+                                "Primary file failed ({primary_err}); recovered from {label}: {}",
+                                candidate.display()
+                            )),
+                        ));
+                    }
+                }
+            }
+            Err(primary_err)
+        }
+    }
 }
 
 #[cfg(test)]
@@ -209,7 +352,10 @@ mod tests {
         let loaded = ProjectFile::from_json(&json).unwrap();
         let lch = &loaded.scene.characters[0];
 
-        assert_eq!(lch.bone(3).unwrap().local.position, lch.bone(3).unwrap().rest_position);
+        assert_eq!(
+            lch.bone(3).unwrap().local.position,
+            lch.bone(3).unwrap().rest_position
+        );
         assert!(lch.bone(5).unwrap().local.rotation >= 0.0);
     }
 
@@ -235,13 +381,22 @@ mod tests {
             mesh: None,
         };
         let mut mesh = SpriteMesh::generate_grid(6, 3);
-        auto_bind_weights(&mut mesh, &sp, (96.0, 32.0), &scene.characters[0], &[6, 7], 35.0);
+        auto_bind_weights(
+            &mut mesh,
+            &sp,
+            (96.0, 32.0),
+            &scene.characters[0],
+            &[6, 7],
+            35.0,
+        );
         let mut sp_with_mesh = sp;
         sp_with_mesh.mesh = Some(mesh.clone());
         scene.sprites.push(sp_with_mesh);
 
         let project = ProjectFile::new(scene, AnimationClip::new("MeshTest", 2.0));
-        let json = project.to_json_pretty().expect("serialize skinned mesh project");
+        let json = project
+            .to_json_pretty()
+            .expect("serialize skinned mesh project");
         let loaded = ProjectFile::from_json(&json).expect("deserialize skinned mesh project");
 
         assert_eq!(loaded.scene.sprites.len(), 1);
@@ -256,5 +411,60 @@ mod tests {
         assert_eq!(loaded_mesh.vertices.len(), mesh.vertices.len());
         assert_eq!(loaded_mesh.indices.len(), mesh.indices.len());
         assert_eq!(loaded_mesh.vertices, mesh.vertices);
+    }
+
+    #[test]
+    fn atomic_save_creates_backup_strips_bom_and_recovers_corrupt_primary() {
+        let dir = std::env::temp_dir().join("cm_atomic_save_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let proj_path = dir.join("scene.cartoon.json");
+
+        // Guard against overwriting media assets
+        assert!(save_project(
+            &dir.join("art.png"),
+            &ProjectFile::new(demo_scene(), AnimationClip::new("A", 1.0))
+        )
+        .is_err());
+
+        // Save v1
+        let mut s1 = demo_scene();
+        s1.name = "FirstValid".into();
+        save_project(
+            &proj_path,
+            &ProjectFile::new(s1, AnimationClip::new("C1", 2.0)),
+        )
+        .unwrap();
+        assert!(!backup_path_for(&proj_path).exists());
+
+        // Save v2 creates `.bak` holding v1
+        let mut s2 = demo_scene();
+        s2.name = "SecondValid".into();
+        save_project(
+            &proj_path,
+            &ProjectFile::new(s2, AnimationClip::new("C2", 3.0)),
+        )
+        .unwrap();
+        assert!(backup_path_for(&proj_path).is_file());
+        let bak = load_project(&backup_path_for(&proj_path)).unwrap();
+        assert_eq!(bak.scene.name, "FirstValid");
+
+        // Failed save (corrupt primary) recovers cleanly from `.bak`
+        fs::write(&proj_path, "{corrupt json").unwrap();
+        let (recovered, note) = load_project_with_recovery(&proj_path).unwrap();
+        assert_eq!(recovered.scene.name, "FirstValid");
+        assert!(note.is_some());
+
+        // UTF-8 BOM JSON parses cleanly (PowerShell 5.1 compatibility)
+        let bom_json = format!(
+            "\u{FEFF}{}",
+            ProjectFile::new(demo_scene(), AnimationClip::new("BOM", 1.5))
+                .to_json_pretty()
+                .unwrap()
+        );
+        let bom_loaded = ProjectFile::from_json(&bom_json).unwrap();
+        assert_eq!(bom_loaded.clip.name, "BOM");
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

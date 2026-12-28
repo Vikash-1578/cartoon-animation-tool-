@@ -1,7 +1,10 @@
 mod anim;
+mod assets;
+mod audio;
 mod demos;
 mod draw_list;
 mod export;
+mod export_verify;
 mod history;
 mod lipsync;
 mod mesh2d;
@@ -13,56 +16,87 @@ mod skeleton206;
 mod sprites;
 mod story;
 mod ui;
+mod unicode_text;
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
-use anim::{demo_talk_clip, demo_wave_clip, AnimationClip};
-use eframe::egui;
-use export::{export_mp4, export_mp4_multi, ExportConfig};
-use lipsync::generate_text_lipsync;
-use model::{demo_scene, preset_meera, Vec2f};
-use project::{load_project, save_project, ProjectFile};
+use anim::AnimationClip;
+use audio::AudioDurationPolicy;
 use demos::demo_jungle_dhaba_story;
-use story::{export_story_mp4, StoryFile};
+use eframe::egui;
+use export::{export_mp4_verified, ExportConfig, ExportOptions};
+use lipsync::generate_text_lipsync;
+use model::{demo_scene, preset_meera, FramingMode, Vec2f};
+use project::{load_project, save_project, ProjectFile};
+use story::{export_story_mp4_verified, StoryFile};
 use ui::CartoonApp;
 
+/// Resolves per-character clips WITHOUT silently injecting demo animation into static projects!
 fn resolve_render_clips(project: &ProjectFile) -> (BTreeMap<u32, AnimationClip>, f32) {
-    let mut clips = project.resolve_clips();
-    let has_any_content = clips
-        .values()
-        .any(|c| !c.keyframes.is_empty() || !c.mouth_events.is_empty());
-
-    if !has_any_content {
-        if let Some(first) = project.scene.characters.first() {
-            clips.insert(first.id, demo_talk_clip(first));
-        } else {
-            return (BTreeMap::new(), project.max_duration());
-        }
+    let clips = project.resolve_clips();
+    if project.scene.characters.is_empty() {
+        return (BTreeMap::new(), project.max_duration());
     }
-
     let mut max_dur = project.max_duration();
     for c in clips.values() {
         max_dur = max_dur.max(c.duration);
     }
-    (clips, max_dur.max(1.0))
+    (clips, max_dur.max(0.5))
+}
+
+fn parse_framing(val: Option<String>) -> Option<FramingMode> {
+    match val.as_deref()?.trim().to_ascii_lowercase().as_str() {
+        "fit" => Some(FramingMode::Fit),
+        "fill" => Some(FramingMode::Fill),
+        "manual" => Some(FramingMode::Manual),
+        "focus" | "characterfocus" | "character_focus" => Some(FramingMode::CharacterFocus),
+        _ => None,
+    }
+}
+
+fn parse_audio_policy(val: Option<String>) -> Option<AudioDurationPolicy> {
+    match val.as_deref()?.trim().to_ascii_lowercase().as_str() {
+        "pad" | "padtotimeline" | "timeline" => Some(AudioDurationPolicy::PadToTimeline),
+        "extend" | "extendtoaudio" | "audio" => Some(AudioDurationPolicy::ExtendToAudio),
+        "silent" | "mute" | "none" => Some(AudioDurationPolicy::Silent),
+        _ => None,
+    }
 }
 
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
+    let allow_missing = args.iter().any(|a| a == "--allow-missing-assets");
+    let framing_override = parse_framing(arg_value(&args, "--framing"));
+    let audio_policy_override = parse_audio_policy(arg_value(&args, "--audio-policy"));
+    let unicode_font_override = arg_value(&args, "--unicode-font").map(PathBuf::from);
+    let verify_json_out = arg_value(&args, "--verify-json").map(PathBuf::from);
 
     if args.iter().any(|a| a == "--demo-story") {
         let out_path = arg_value(&args, "--out")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("jungle_dhaba_demo.mp4"));
-        let width = arg_value(&args, "--width").and_then(|s| s.parse().ok()).unwrap_or(1280);
-        let height = arg_value(&args, "--height").and_then(|s| s.parse().ok()).unwrap_or(720);
-        let fps = arg_value(&args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(30);
+        let width = arg_value(&args, "--width")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1280);
+        let height = arg_value(&args, "--height")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(720);
+        let fps = arg_value(&args, "--fps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(24);
 
         let story = demo_jungle_dhaba_story();
+        let opts = ExportOptions {
+            allow_missing_assets: allow_missing,
+            framing_override,
+            audio_policy_override,
+            unicode_font_override,
+            ..Default::default()
+        };
         println!(
-            "Rendering multi-shot story '{}' ({} shots, {:.1}s) -> {} ({}x{} @ {}fps)...",
+            "Rendering multi-shot story '{}' ({} shots, {:.2}s) -> {} ({}x{} @ {}fps)...",
             story.title,
             story.shots.len(),
             story.total_duration(),
@@ -71,9 +105,29 @@ fn main() -> eframe::Result<()> {
             height,
             fps
         );
-        match export_story_mp4(&story, &out_path, &ExportConfig { width, height, fps }) {
-            Ok(frames) => {
-                println!("Done! Rendered {} frames to {}", frames, out_path.display());
+        match export_story_mp4_verified(
+            &story,
+            &out_path,
+            &ExportConfig { width, height, fps },
+            &opts,
+        ) {
+            Ok(res) => {
+                if let Some(vp) = verify_json_out {
+                    let _ = fs::write(
+                        &vp,
+                        serde_json::to_string_pretty(&res.verification).unwrap_or_default(),
+                    );
+                }
+                println!(
+                    "Done! Verified {} frames ({:.3}s, {}x{} {}) -> {} in {}ms",
+                    res.verification.actual_frames,
+                    res.verification.actual_duration_sec,
+                    res.verification.actual_width,
+                    res.verification.actual_height,
+                    res.verification.actual_codec,
+                    out_path.display(),
+                    res.elapsed_ms
+                );
                 return Ok(());
             }
             Err(e) => {
@@ -87,9 +141,15 @@ fn main() -> eframe::Result<()> {
         let out_path = arg_value(&args, "--out")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("story_output.mp4"));
-        let width = arg_value(&args, "--width").and_then(|s| s.parse().ok()).unwrap_or(1280);
-        let height = arg_value(&args, "--height").and_then(|s| s.parse().ok()).unwrap_or(720);
-        let fps = arg_value(&args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(30);
+        let width = arg_value(&args, "--width")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1280);
+        let height = arg_value(&args, "--height")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(720);
+        let fps = arg_value(&args, "--fps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(24);
 
         let text = match fs::read_to_string(&story_path) {
             Ok(t) => t,
@@ -98,16 +158,47 @@ fn main() -> eframe::Result<()> {
                 std::process::exit(1);
             }
         };
-        let story: StoryFile = match serde_json::from_str(&text) {
+        let clean = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
+        let story: StoryFile = match serde_json::from_str(clean) {
             Ok(s) => s,
             Err(e) => {
                 eprintln!("Failed to parse story JSON: {e}");
                 std::process::exit(1);
             }
         };
-        match export_story_mp4(&story, &out_path, &ExportConfig { width, height, fps }) {
-            Ok(frames) => {
-                println!("Done! Rendered {} frames to {}", frames, out_path.display());
+        let proj_dir = Path::new(&story_path)
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        let opts = ExportOptions {
+            project_dir: proj_dir,
+            allow_missing_assets: allow_missing,
+            framing_override,
+            audio_policy_override,
+            unicode_font_override,
+            ..Default::default()
+        };
+        match export_story_mp4_verified(
+            &story,
+            &out_path,
+            &ExportConfig { width, height, fps },
+            &opts,
+        ) {
+            Ok(res) => {
+                if let Some(vp) = verify_json_out {
+                    let _ = fs::write(
+                        &vp,
+                        serde_json::to_string_pretty(&res.verification).unwrap_or_default(),
+                    );
+                }
+                println!(
+                    "Done! Verified {} frames ({:.3}s, audio={}) -> {} in {}ms",
+                    res.verification.actual_frames,
+                    res.verification.actual_duration_sec,
+                    res.verification.has_audio,
+                    out_path.display(),
+                    res.elapsed_ms
+                );
                 return Ok(());
             }
             Err(e) => {
@@ -121,9 +212,15 @@ fn main() -> eframe::Result<()> {
         let out_path = arg_value(&args, "--out")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("demo_cartoon.mp4"));
-        let width = arg_value(&args, "--width").and_then(|s| s.parse().ok()).unwrap_or(1280);
-        let height = arg_value(&args, "--height").and_then(|s| s.parse().ok()).unwrap_or(720);
-        let fps = arg_value(&args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(30);
+        let width = arg_value(&args, "--width")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1280);
+        let height = arg_value(&args, "--height")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(720);
+        let fps = arg_value(&args, "--fps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(24);
 
         let mut scene = demo_scene();
         scene.characters[0].root_position = Vec2f::new(-155.0, 45.0);
@@ -134,20 +231,63 @@ fn main() -> eframe::Result<()> {
         let mut meera = preset_meera(2, Vec2f::new(155.0, 45.0));
         meera.flip_x = true;
         meera.scale = 0.96;
-        meera.bone_mut(6).unwrap().set_rotation_clamped(1.6);
-        meera.bone_mut(7).unwrap().set_rotation_clamped(-1.1);
+        if let Some(b) = meera.bone_mut(6) {
+            b.set_rotation_clamped(1.6);
+        }
+        if let Some(b) = meera.bone_mut(7) {
+            b.set_rotation_clamped(-1.1);
+        }
         scene.characters.push(meera);
 
-        let mut clip = demo_wave_clip(&scene.characters[0]);
-        clip.mouth_events = generate_text_lipsync("Namaste dosto! Aaj hum cartoon banate hain!", 0.2, 2.5);
+        let mut clip = anim::demo_wave_clip(&scene.characters[0]);
+        clip.mouth_events =
+            generate_text_lipsync("Namaste dosto! Aaj hum cartoon banate hain!", 0.2, 2.5);
 
         let proj = ProjectFile::new(scene.clone(), clip.clone());
-        let _ = save_project(&PathBuf::from("demo_scene.cartoon.json"), &proj);
+        let mut clips = BTreeMap::new();
+        clips.insert(1, clip.clone());
 
-        println!("Rendering demo cartoon MP4 -> {} ({}x{} @ {}fps)...", out_path.display(), width, height, fps);
-        match export_mp4(&scene, &clip, &out_path, &ExportConfig { width, height, fps }) {
-            Ok(frames) => {
-                println!("Done! Rendered {} frames to {}", frames, out_path.display());
+        let opts = ExportOptions {
+            allow_missing_assets: allow_missing,
+            framing_override,
+            audio_policy_override,
+            unicode_font_override,
+            ..Default::default()
+        };
+        if let Some(save_path) = arg_value(&args, "--save-project") {
+            let _ = save_project(Path::new(&save_path), &proj);
+        }
+
+        println!(
+            "Rendering demo cartoon MP4 -> {} ({}x{} @ {}fps)...",
+            out_path.display(),
+            width,
+            height,
+            fps
+        );
+        match export_mp4_verified(
+            &scene,
+            &clips,
+            clip.duration,
+            None,
+            &out_path,
+            &ExportConfig { width, height, fps },
+            &opts,
+        ) {
+            Ok(res) => {
+                if let Some(vp) = verify_json_out {
+                    let _ = fs::write(
+                        &vp,
+                        serde_json::to_string_pretty(&res.verification).unwrap_or_default(),
+                    );
+                }
+                println!(
+                    "Done! Verified {} frames ({:.3}s) -> {} in {}ms",
+                    res.verification.actual_frames,
+                    res.verification.actual_duration_sec,
+                    out_path.display(),
+                    res.elapsed_ms
+                );
                 return Ok(());
             }
             Err(e) => {
@@ -161,11 +301,18 @@ fn main() -> eframe::Result<()> {
         let out_path = arg_value(&args, "--out")
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("output.mp4"));
-        let width = arg_value(&args, "--width").and_then(|s| s.parse().ok()).unwrap_or(1280);
-        let height = arg_value(&args, "--height").and_then(|s| s.parse().ok()).unwrap_or(720);
-        let fps = arg_value(&args, "--fps").and_then(|s| s.parse().ok()).unwrap_or(30);
+        let width = arg_value(&args, "--width")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(1280);
+        let height = arg_value(&args, "--height")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(720);
+        let fps = arg_value(&args, "--fps")
+            .and_then(|s| s.parse().ok())
+            .unwrap_or(24);
 
-        let project = match load_project(&PathBuf::from(&project_file)) {
+        let project_path = PathBuf::from(&project_file);
+        let project = match load_project(&project_path) {
             Ok(p) => p,
             Err(e) => {
                 eprintln!("Failed to load project: {e}");
@@ -174,12 +321,51 @@ fn main() -> eframe::Result<()> {
         };
 
         let (clips, duration) = resolve_render_clips(&project);
-        let audio = clips.values().find_map(|c| c.audio_path.as_deref());
+        let proj_dir = project_path
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(Path::to_path_buf);
+        let opts = ExportOptions {
+            project_dir: proj_dir,
+            allow_missing_assets: allow_missing,
+            framing_override,
+            audio_policy_override,
+            unicode_font_override,
+            ..Default::default()
+        };
 
-        println!("Rendering {} -> {} ({}x{} @ {}fps)...", project_file, out_path.display(), width, height, fps);
-        match export_mp4_multi(&project.scene, &clips, duration, audio, &out_path, &ExportConfig { width, height, fps }) {
-            Ok(frames) => {
-                println!("Done! Rendered {} frames to {}", frames, out_path.display());
+        println!(
+            "Rendering {} -> {} ({}x{} @ {}fps)...",
+            project_file,
+            out_path.display(),
+            width,
+            height,
+            fps
+        );
+        match export_mp4_verified(
+            &project.scene,
+            &clips,
+            duration,
+            None,
+            &out_path,
+            &ExportConfig { width, height, fps },
+            &opts,
+        ) {
+            Ok(res) => {
+                if let Some(vp) = verify_json_out {
+                    let _ = fs::write(
+                        &vp,
+                        serde_json::to_string_pretty(&res.verification).unwrap_or_default(),
+                    );
+                }
+                println!(
+                    "Done! Verified {} frames ({:.3}s, audio={}) -> {} in {}ms",
+                    res.verification.actual_frames,
+                    res.verification.actual_duration_sec,
+                    res.verification.has_audio,
+                    out_path.display(),
+                    res.elapsed_ms
+                );
                 return Ok(());
             }
             Err(e) => {
@@ -200,7 +386,10 @@ fn main() -> eframe::Result<()> {
     eframe::run_native(
         "Cartoon Studio",
         options,
-        Box::new(|_cc| Ok(Box::<CartoonApp>::default())),
+        Box::new(|cc| {
+            let _ = unicode_text::install_egui_unicode_fallback(&cc.egui_ctx);
+            Ok(Box::<CartoonApp>::default())
+        }),
     )
 }
 
@@ -222,6 +411,23 @@ mod tests {
         let (clips, dur) = resolve_render_clips(&project);
         assert!(clips.is_empty());
         assert!((dur - 2.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn resolve_render_clips_does_not_inject_demo_animation_into_static_project() {
+        let scene = demo_scene();
+        let project = ProjectFile::new(scene, AnimationClip::new("Static", 2.0));
+
+        let (clips, dur) = resolve_render_clips(&project);
+        assert!((dur - 2.0).abs() < 1e-4);
+        assert!(
+            clips[&1].keyframes.is_empty(),
+            "Static project must stay static"
+        );
+        assert!(
+            clips[&1].mouth_events.is_empty(),
+            "Static project must not inject demo lip-sync"
+        );
     }
 
     #[test]
