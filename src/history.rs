@@ -1,0 +1,434 @@
+use std::collections::BTreeMap;
+
+use crate::anim::{AnimationClip, Keyframe};
+use crate::model::{Scene, SpriteLayer, Stroke2D, Vec2f};
+
+pub const DEFAULT_MAX_HISTORY: usize = 100;
+
+/// Minimal, reversible studio edit command for lightweight Undo/Redo.
+#[derive(Debug, Clone)]
+pub enum EditAction {
+    BonePose {
+        char_id: u32,
+        bone_id: u32,
+        before_rot: f32,
+        after_rot: f32,
+        before_pos: Vec2f,
+        after_pos: Vec2f,
+    },
+    IkPose {
+        char_id: u32,
+        upper_id: u32,
+        upper_before: f32,
+        upper_after: f32,
+        lower_id: u32,
+        lower_before: f32,
+        lower_after: f32,
+    },
+    CharacterRoot {
+        char_id: u32,
+        before_pos: Vec2f,
+        after_pos: Vec2f,
+        before_rest: Vec2f,
+        after_rest: Vec2f,
+    },
+    AddSprite {
+        sprite: SpriteLayer,
+    },
+    DeleteSprite {
+        index: usize,
+        sprite: SpriteLayer,
+    },
+    MoveSprite {
+        sprite_id: u32,
+        before_offset: Vec2f,
+        after_offset: Vec2f,
+    },
+    AddStroke {
+        stroke: Stroke2D,
+    },
+    EraseStrokes {
+        /// `(original_index, stroke)` stored in ascending index order for exact re-insertion.
+        removed: Vec<(usize, Stroke2D)>,
+    },
+    UpsertKeyframe {
+        char_id: u32,
+        prev: Option<Keyframe>,
+        next: Keyframe,
+    },
+    DeleteKeyframe {
+        char_id: u32,
+        index: usize,
+        keyframe: Keyframe,
+    },
+}
+
+impl EditAction {
+    fn label(&self) -> &'static str {
+        match self {
+            EditAction::BonePose { .. } => "bone pose",
+            EditAction::IkPose { .. } => "IK pose",
+            EditAction::CharacterRoot { .. } => "character move",
+            EditAction::AddSprite { .. } => "add sprite",
+            EditAction::DeleteSprite { .. } => "delete sprite",
+            EditAction::MoveSprite { .. } => "move sprite",
+            EditAction::AddStroke { .. } => "draw stroke",
+            EditAction::EraseStrokes { .. } => "erase strokes",
+            EditAction::UpsertKeyframe { .. } => "edit keyframe",
+            EditAction::DeleteKeyframe { .. } => "delete keyframe",
+        }
+    }
+
+    fn apply_undo(
+        &self,
+        scene: &mut Scene,
+        clips: &mut BTreeMap<u32, AnimationClip>,
+        default_duration: f32,
+    ) {
+        match self {
+            EditAction::BonePose { char_id, bone_id, before_rot, before_pos, .. } => {
+                if let Some(b) = scene.character_mut(*char_id).and_then(|c| c.bone_mut(*bone_id)) {
+                    b.local.position = *before_pos;
+                    b.set_rotation_clamped(*before_rot);
+                    b.enforce_constraints();
+                }
+            }
+            EditAction::IkPose { char_id, upper_id, upper_before, lower_id, lower_before, .. } => {
+                if let Some(ch) = scene.character_mut(*char_id) {
+                    if let Some(u) = ch.bone_mut(*upper_id) {
+                        u.set_rotation_clamped(*upper_before);
+                        u.enforce_constraints();
+                    }
+                    if let Some(l) = ch.bone_mut(*lower_id) {
+                        l.set_rotation_clamped(*lower_before);
+                        l.enforce_constraints();
+                    }
+                }
+            }
+            EditAction::CharacterRoot { char_id, before_pos, before_rest, .. } => {
+                if let Some(ch) = scene.character_mut(*char_id) {
+                    ch.root_position = *before_pos;
+                    ch.rest_root_position = *before_rest;
+                }
+            }
+            EditAction::AddSprite { sprite } => {
+                scene.sprites.retain(|s| s.id != sprite.id);
+            }
+            EditAction::DeleteSprite { index, sprite } => {
+                let idx = (*index).min(scene.sprites.len());
+                scene.sprites.insert(idx, sprite.clone());
+            }
+            EditAction::MoveSprite { sprite_id, before_offset, .. } => {
+                if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
+                    sp.offset = *before_offset;
+                }
+            }
+            EditAction::AddStroke { stroke } => {
+                scene.strokes.retain(|s| s.id != stroke.id);
+            }
+            EditAction::EraseStrokes { removed } => {
+                let mut sorted = removed.clone();
+                sorted.sort_by_key(|(idx, _)| *idx);
+                for (idx, stroke) in sorted {
+                    let pos = idx.min(scene.strokes.len());
+                    scene.strokes.insert(pos, stroke);
+                }
+            }
+            EditAction::UpsertKeyframe { char_id, prev, next } => {
+                let clip = clips
+                    .entry(*char_id)
+                    .or_insert_with(|| AnimationClip::new("Track", default_duration));
+                if let Some(old) = prev {
+                    clip.upsert_keyframe(old.clone());
+                } else {
+                    clip.remove_near(next.time, 0.025);
+                }
+            }
+            EditAction::DeleteKeyframe { char_id, index, keyframe } => {
+                let clip = clips
+                    .entry(*char_id)
+                    .or_insert_with(|| AnimationClip::new("Track", default_duration));
+                let pos = (*index).min(clip.keyframes.len());
+                clip.keyframes.insert(pos, keyframe.clone());
+                clip.keyframes
+                    .sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+            }
+        }
+    }
+
+    fn apply_redo(
+        &self,
+        scene: &mut Scene,
+        clips: &mut BTreeMap<u32, AnimationClip>,
+        default_duration: f32,
+    ) {
+        match self {
+            EditAction::BonePose { char_id, bone_id, after_rot, after_pos, .. } => {
+                if let Some(b) = scene.character_mut(*char_id).and_then(|c| c.bone_mut(*bone_id)) {
+                    b.local.position = *after_pos;
+                    b.set_rotation_clamped(*after_rot);
+                    b.enforce_constraints();
+                }
+            }
+            EditAction::IkPose { char_id, upper_id, upper_after, lower_id, lower_after, .. } => {
+                if let Some(ch) = scene.character_mut(*char_id) {
+                    if let Some(u) = ch.bone_mut(*upper_id) {
+                        u.set_rotation_clamped(*upper_after);
+                        u.enforce_constraints();
+                    }
+                    if let Some(l) = ch.bone_mut(*lower_id) {
+                        l.set_rotation_clamped(*lower_after);
+                        l.enforce_constraints();
+                    }
+                }
+            }
+            EditAction::CharacterRoot { char_id, after_pos, after_rest, .. } => {
+                if let Some(ch) = scene.character_mut(*char_id) {
+                    ch.root_position = *after_pos;
+                    ch.rest_root_position = *after_rest;
+                }
+            }
+            EditAction::AddSprite { sprite } => {
+                scene.sprites.push(sprite.clone());
+            }
+            EditAction::DeleteSprite { sprite, .. } => {
+                scene.sprites.retain(|s| s.id != sprite.id);
+            }
+            EditAction::MoveSprite { sprite_id, after_offset, .. } => {
+                if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
+                    sp.offset = *after_offset;
+                }
+            }
+            EditAction::AddStroke { stroke } => {
+                scene.strokes.push(stroke.clone());
+            }
+            EditAction::EraseStrokes { removed } => {
+                scene.strokes.retain(|s| !removed.iter().any(|(_, r)| r.id == s.id));
+            }
+            EditAction::UpsertKeyframe { char_id, next, .. } => {
+                let clip = clips
+                    .entry(*char_id)
+                    .or_insert_with(|| AnimationClip::new("Track", default_duration));
+                clip.upsert_keyframe(next.clone());
+            }
+            EditAction::DeleteKeyframe { char_id, keyframe, .. } => {
+                if let Some(clip) = clips.get_mut(char_id) {
+                    clip.remove_near(keyframe.time, 0.025);
+                }
+            }
+        }
+    }
+}
+
+/// Bounded command-based Undo/Redo stack.
+#[derive(Debug)]
+pub struct History {
+    undo_stack: Vec<EditAction>,
+    redo_stack: Vec<EditAction>,
+    max_steps: usize,
+}
+
+impl Default for History {
+    fn default() -> Self {
+        Self::with_capacity(DEFAULT_MAX_HISTORY)
+    }
+}
+
+impl History {
+    pub fn with_capacity(max_steps: usize) -> Self {
+        Self {
+            undo_stack: Vec::new(),
+            redo_stack: Vec::new(),
+            max_steps: max_steps.max(1),
+        }
+    }
+
+    pub fn push(&mut self, action: EditAction) {
+        self.redo_stack.clear();
+        self.undo_stack.push(action);
+        if self.undo_stack.len() > self.max_steps {
+            let overflow = self.undo_stack.len() - self.max_steps;
+            self.undo_stack.drain(0..overflow);
+        }
+    }
+
+    pub fn undo(
+        &mut self,
+        scene: &mut Scene,
+        clips: &mut BTreeMap<u32, AnimationClip>,
+        default_duration: f32,
+    ) -> Option<&'static str> {
+        let action = self.undo_stack.pop()?;
+        let lbl = action.label();
+        action.apply_undo(scene, clips, default_duration);
+        self.redo_stack.push(action);
+        Some(lbl)
+    }
+
+    pub fn redo(
+        &mut self,
+        scene: &mut Scene,
+        clips: &mut BTreeMap<u32, AnimationClip>,
+        default_duration: f32,
+    ) -> Option<&'static str> {
+        let action = self.redo_stack.pop()?;
+        let lbl = action.label();
+        action.apply_redo(scene, clips, default_duration);
+        self.undo_stack.push(action);
+        Some(lbl)
+    }
+
+    pub fn can_undo(&self) -> bool {
+        !self.undo_stack.is_empty()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        !self.redo_stack.is_empty()
+    }
+
+    pub fn clear(&mut self) {
+        self.undo_stack.clear();
+        self.redo_stack.clear();
+    }
+
+    #[allow(dead_code)]
+    pub fn undo_len(&self) -> usize {
+        self.undo_stack.len()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::anim::{Easing, Keyframe};
+    use crate::model::{demo_scene, ColorRgba};
+
+    #[test]
+    fn undo_redo_covers_pose_ik_root_sprite_stroke_and_keyframe() {
+        let mut scene = demo_scene();
+        let mut clips = BTreeMap::new();
+        let mut hist = History::default();
+
+        // 1. BonePose
+        let b_before = scene.characters[0].bone(7).unwrap().local.rotation;
+        let b_pos = scene.characters[0].bone(7).unwrap().local.position;
+        scene.characters[0].bone_mut(7).unwrap().set_rotation_clamped(-1.1);
+        hist.push(EditAction::BonePose {
+            char_id: 1, bone_id: 7, before_rot: b_before, after_rot: -1.1, before_pos: b_pos, after_pos: b_pos,
+        });
+        assert_eq!(hist.undo(&mut scene, &mut clips, 3.0), Some("bone pose"));
+        assert!((scene.characters[0].bone(7).unwrap().local.rotation - b_before).abs() < 1e-4);
+        assert_eq!(hist.redo(&mut scene, &mut clips, 3.0), Some("bone pose"));
+        assert!((scene.characters[0].bone(7).unwrap().local.rotation - (-1.1)).abs() < 1e-4);
+
+        // 2. IkPose
+        let u_b = scene.characters[0].bone(6).unwrap().local.rotation;
+        let l_b = scene.characters[0].bone(7).unwrap().local.rotation;
+        scene.characters[0].bone_mut(6).unwrap().set_rotation_clamped(1.4);
+        scene.characters[0].bone_mut(7).unwrap().set_rotation_clamped(-0.8);
+        hist.push(EditAction::IkPose {
+            char_id: 1, upper_id: 6, upper_before: u_b, upper_after: 1.4,
+            lower_id: 7, lower_before: l_b, lower_after: -0.8,
+        });
+        assert_eq!(hist.undo(&mut scene, &mut clips, 3.0), Some("IK pose"));
+        assert!((scene.characters[0].bone(6).unwrap().local.rotation - u_b).abs() < 1e-4);
+        assert_eq!(hist.redo(&mut scene, &mut clips, 3.0), Some("IK pose"));
+        assert!((scene.characters[0].bone(6).unwrap().local.rotation - 1.4).abs() < 1e-4);
+
+        // 3. CharacterRoot
+        let r0 = scene.characters[0].root_position;
+        let r1 = Vec2f::new(90.0, 20.0);
+        scene.characters[0].root_position = r1;
+        scene.characters[0].rest_root_position = r1;
+        hist.push(EditAction::CharacterRoot {
+            char_id: 1, before_pos: r0, after_pos: r1, before_rest: r0, after_rest: r1,
+        });
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.characters[0].root_position, r0);
+        hist.redo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.characters[0].root_position, r1);
+
+        // 4. Add/Move/Delete Sprite
+        let sp = SpriteLayer {
+            id: 1, name: "Hat".into(), path: "hat.png".into(),
+            bone_id: Some(3), character_id: Some(1),
+            offset: Vec2f::ZERO, rotation: 0.0, scale: 1.0,
+            flip_x: false, opacity: 1.0, visible: true, z_order: 1,
+        };
+        scene.sprites.push(sp.clone());
+        hist.push(EditAction::AddSprite { sprite: sp.clone() });
+        scene.sprites[0].offset = Vec2f::new(15.0, -8.0);
+        hist.push(EditAction::MoveSprite {
+            sprite_id: 1, before_offset: Vec2f::ZERO, after_offset: Vec2f::new(15.0, -8.0),
+        });
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.sprites[0].offset, Vec2f::ZERO);
+        hist.redo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.sprites[0].offset, Vec2f::new(15.0, -8.0));
+
+        let deleted = scene.sprites.remove(0);
+        hist.push(EditAction::DeleteSprite { index: 0, sprite: deleted });
+        assert!(scene.sprites.is_empty());
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.sprites.len(), 1);
+        hist.redo(&mut scene, &mut clips, 3.0);
+        assert!(scene.sprites.is_empty());
+
+        // 5. Add / Erase Stroke
+        let st = Stroke2D {
+            id: 1, bone_id: None, character_id: None,
+            color: ColorRgba::rgb(255, 0, 0), thickness: 4.0,
+            points: vec![Vec2f::ZERO, Vec2f::new(10.0, 10.0)], z_order: 1,
+        };
+        scene.strokes.push(st.clone());
+        hist.push(EditAction::AddStroke { stroke: st.clone() });
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert!(scene.strokes.is_empty());
+        hist.redo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.strokes.len(), 1);
+
+        let erased = vec![(0, scene.strokes.remove(0))];
+        hist.push(EditAction::EraseStrokes { removed: erased });
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(scene.strokes.len(), 1);
+
+        // 6. Upsert / Delete Keyframe
+        let kf1 = Keyframe::capture(&scene.characters[0], 0.5, Easing::Smooth);
+        clips.entry(1).or_insert_with(|| AnimationClip::new("T", 3.0)).upsert_keyframe(kf1.clone());
+        hist.push(EditAction::UpsertKeyframe { char_id: 1, prev: None, next: kf1.clone() });
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert!(clips[&1].keyframes.is_empty());
+        hist.redo(&mut scene, &mut clips, 3.0);
+        assert_eq!(clips[&1].keyframes.len(), 1);
+
+        let del_kf = clips.get_mut(&1).unwrap().keyframes.remove(0);
+        hist.push(EditAction::DeleteKeyframe { char_id: 1, index: 0, keyframe: del_kf });
+        assert!(clips[&1].keyframes.is_empty());
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(clips[&1].keyframes.len(), 1);
+    }
+
+    #[test]
+    fn history_caps_stack_and_clears_redo_on_new_push() {
+        let mut hist = History::with_capacity(100);
+        for i in 0..130 {
+            hist.push(EditAction::MoveSprite {
+                sprite_id: i,
+                before_offset: Vec2f::ZERO,
+                after_offset: Vec2f::new(1.0, 0.0),
+            });
+        }
+        assert_eq!(hist.undo_len(), 100);
+
+        let mut scene = demo_scene();
+        let mut clips = BTreeMap::new();
+        assert!(hist.undo(&mut scene, &mut clips, 3.0).is_some());
+        assert!(hist.can_redo());
+        hist.push(EditAction::MoveSprite {
+            sprite_id: 999,
+            before_offset: Vec2f::ZERO,
+            after_offset: Vec2f::new(2.0, 0.0),
+        });
+        assert!(!hist.can_redo());
+    }
+}

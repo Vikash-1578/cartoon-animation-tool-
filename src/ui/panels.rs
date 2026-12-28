@@ -1,0 +1,740 @@
+use std::path::PathBuf;
+
+use eframe::egui;
+
+use crate::history::EditAction;
+use crate::lipsync::{analyze_wav_lipsync, generate_text_lipsync};
+use crate::model::{
+    preset_chintu, preset_dada, preset_meera, preset_raju, preset_ramesh, preset_sita, ColorRgba,
+    Expression, HairStyle, MouthShape, OutfitKind, Prop, PropKind, SpriteLayer, Vec2f,
+};
+use crate::story::demo_jungle_dhaba_story;
+
+use super::{CartoonApp, LeftTab, RightTab};
+
+impl CartoonApp {
+    pub(super) fn left_panel(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::left("left_panel")
+            .default_width(245.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.left_tab, LeftTab::Layers, "Layers / Art");
+                    ui.selectable_value(&mut self.left_tab, LeftTab::Rig, "Rig / Bones");
+                });
+                ui.separator();
+
+                match self.left_tab {
+                    LeftTab::Layers => self.left_layers_tab(ctx, ui),
+                    LeftTab::Rig => self.left_rig_tab(ui),
+                }
+            });
+    }
+
+    fn left_layers_tab(&mut self, ctx: &egui::Context, ui: &mut egui::Ui) {
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.strong("Background Image (PNG / JPG)");
+            ui.add(egui::TextEdit::singleline(&mut self.bg_path_input).hint_text("C:\\art\\bg.png"));
+            ui.horizontal(|ui| {
+                if ui.small_button("Set BG").clicked() {
+                    let p = self.bg_path_input.trim().to_string();
+                    if p.is_empty() {
+                        self.scene.bg_image_path = None;
+                    } else if self.tex_cache.get_or_load(ctx, &p).is_some() {
+                        self.scene.bg_image_path = Some(p.clone());
+                        self.status_msg = Some((format!("BG loaded: {p}"), false));
+                    } else {
+                        self.status_msg = Some((format!("Could not load image: {p}"), true));
+                    }
+                }
+                if ui.small_button("Clear BG").clicked() {
+                    self.scene.bg_image_path = None;
+                    self.bg_path_input.clear();
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+
+            ui.strong("Imported Sprites / Cutouts");
+            ui.add(egui::TextEdit::singleline(&mut self.sprite_path_input).hint_text("C:\\art\\head.png"));
+            ui.checkbox(&mut self.attach_sprite_to_bone, "Attach to Selected Bone");
+            if ui.small_button("+ Import PNG Sprite").clicked() {
+                let p = self.sprite_path_input.trim().to_string();
+                if self.tex_cache.get_or_load(ctx, &p).is_some() {
+                    let id = self.scene.next_sprite_id();
+                    let name = PathBuf::from(&p)
+                        .file_stem()
+                        .and_then(|s| s.to_str())
+                        .unwrap_or("Sprite")
+                        .to_string();
+                    let (cid, bid) = if self.attach_sprite_to_bone {
+                        (Some(self.active_char_id), self.selected_bone)
+                    } else {
+                        (None, None)
+                    };
+                    let sp = SpriteLayer {
+                        id,
+                        name,
+                        path: p,
+                        bone_id: bid,
+                        character_id: cid,
+                        offset: Vec2f::ZERO,
+                        rotation: 0.0,
+                        scale: 0.5,
+                        flip_x: false,
+                        opacity: 1.0,
+                        visible: true,
+                        z_order: id as i32,
+                    };
+                    self.scene.sprites.push(sp.clone());
+                    self.history.push(EditAction::AddSprite { sprite: sp });
+                    self.selected_sprite = Some(id);
+                    self.right_tab = RightTab::Sprite;
+                    self.status_msg = Some(("Imported PNG sprite!".into(), false));
+                } else {
+                    self.status_msg = Some((format!("Could not load sprite: {p}"), true));
+                }
+            }
+
+            let mut remove_sprite: Option<usize> = None;
+            for (idx, sp) in self.scene.sprites.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    ui.checkbox(&mut sp.visible, "");
+                    let sel = self.selected_sprite == Some(sp.id);
+                    let tag = if sp.bone_id.is_some() { "🦴" } else { "🖼" };
+                    if ui.selectable_label(sel, format!("{tag} {}", sp.name)).clicked() {
+                        self.selected_sprite = Some(sp.id);
+                        self.right_tab = RightTab::Sprite;
+                    }
+                    if ui.small_button("✕").clicked() {
+                        remove_sprite = Some(idx);
+                    }
+                });
+            }
+            if let Some(idx) = remove_sprite {
+                let removed = self.scene.sprites.remove(idx);
+                if self.selected_sprite == Some(removed.id) {
+                    self.selected_sprite = None;
+                }
+                self.history.push(EditAction::DeleteSprite {
+                    index: idx,
+                    sprite: removed,
+                });
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+
+            ui.strong(format!("Drawings ({} strokes)", self.scene.strokes.len()));
+            ui.horizontal(|ui| {
+                if ui.small_button("Undo").clicked() {
+                    self.perform_undo();
+                }
+                if ui.small_button("Clear All").clicked() && !self.scene.strokes.is_empty() {
+                    let removed: Vec<(usize, _)> = self.scene.strokes.drain(..).enumerate().collect();
+                    self.history.push(EditAction::EraseStrokes { removed });
+                }
+            });
+
+            ui.add_space(8.0);
+            ui.separator();
+
+            ui.checkbox(&mut self.scene.show_builtin_shapes, "Show Built-in Body Shapes");
+            ui.strong("Characters / Rigs");
+            let mut remove_char: Option<u32> = None;
+            for ch in &self.scene.characters {
+                ui.horizontal(|ui| {
+                    let active = self.active_char_id == ch.id;
+                    let key_count = self.clips.get(&ch.id).map(|c| c.keyframes.len()).unwrap_or(0);
+                    let label = if key_count > 0 {
+                        format!("👤 {} ({}k)", ch.name, key_count)
+                    } else {
+                        format!("👤 {}", ch.name)
+                    };
+                    if ui.selectable_label(active, label).clicked() {
+                        self.active_char_id = ch.id;
+                        self.selected_bone = ch.bones.first().map(|b| b.id);
+                    }
+                    if self.scene.characters.len() > 1 && ui.small_button("✕").clicked() {
+                        remove_char = Some(ch.id);
+                    }
+                });
+            }
+            if let Some(id) = remove_char {
+                self.scene.characters.retain(|c| c.id != id);
+                self.clips.remove(&id);
+                if self.active_char_id == id {
+                    self.active_char_id = self.scene.characters.first().map(|c| c.id).unwrap_or(1);
+                }
+            }
+
+            ui.horizontal_wrapped(|ui| {
+                if ui.small_button("+ Chintu").clicked() {
+                    let id = self.scene.next_character_id();
+                    self.scene.characters.push(preset_chintu(id, Vec2f::new(0.0, 45.0)));
+                    self.active_char_id = id;
+                }
+                if ui.small_button("+ Meera").clicked() {
+                    let id = self.scene.next_character_id();
+                    let mut m = preset_meera(id, Vec2f::new(130.0, 45.0));
+                    m.flip_x = true;
+                    self.scene.characters.push(m);
+                    self.active_char_id = id;
+                }
+                if ui.small_button("+ Raju").clicked() {
+                    let id = self.scene.next_character_id();
+                    self.scene.characters.push(preset_raju(id, Vec2f::new(-130.0, 45.0)));
+                    self.active_char_id = id;
+                }
+                if ui.small_button("+ Ramesh").clicked() {
+                    let id = self.scene.next_character_id();
+                    self.scene.characters.push(preset_ramesh(id, Vec2f::new(-20.0, 46.0)));
+                    self.active_char_id = id;
+                }
+                if ui.small_button("+ Sita").clicked() {
+                    let id = self.scene.next_character_id();
+                    let mut s = preset_sita(id, Vec2f::new(140.0, 52.0));
+                    s.flip_x = true;
+                    self.scene.characters.push(s);
+                    self.active_char_id = id;
+                }
+                if ui.small_button("+ Dada").clicked() {
+                    let id = self.scene.next_character_id();
+                    let mut d = preset_dada(id, Vec2f::new(260.0, 56.0));
+                    d.flip_x = true;
+                    self.scene.characters.push(d);
+                    self.active_char_id = id;
+                }
+            });
+            if ui.button("Load Demo: Jungle Dhaba").clicked() {
+                let st = demo_jungle_dhaba_story();
+                if let Some(shot) = st.shots.into_iter().next() {
+                    self.playing = false;
+                    self.scene = shot.scene;
+                    self.clips = shot.character_clips;
+                    self.duration = shot.duration.max(0.5);
+                    self.active_char_id = self.scene.characters.first().map(|c| c.id).unwrap_or(1);
+                    self.current_time = 0.0;
+                    self.history.clear();
+                    self.status_msg = Some(("Loaded multi-character Jungle Dhaba scene!".into(), false));
+                }
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.strong("Props");
+            ui.horizontal(|ui| {
+                egui::ComboBox::from_id_salt("new_prop_kind")
+                    .width(96.0)
+                    .selected_text(self.new_prop_kind.label())
+                    .show_ui(ui, |ui| {
+                        for &k in PropKind::ALL {
+                            ui.selectable_value(&mut self.new_prop_kind, k, k.label());
+                        }
+                    });
+                if ui.small_button("+ Add").clicked() {
+                    let id = self.scene.next_prop_id();
+                    let color = match self.new_prop_kind {
+                        PropKind::Tree | PropKind::Bush => ColorRgba::rgb(72, 168, 76),
+                        PropKind::House => ColorRgba::rgb(206, 78, 66),
+                        PropKind::Hut => ColorRgba::rgb(214, 174, 102),
+                        PropKind::Chulha => ColorRgba::rgb(142, 92, 58),
+                        PropKind::ClayPot => ColorRgba::rgb(172, 86, 46),
+                        PropKind::Signboard => ColorRgba::rgb(186, 134, 78),
+                        PropKind::Balloon => ColorRgba::rgb(242, 88, 128),
+                        PropKind::Bench => ColorRgba::rgb(148, 98, 56),
+                        PropKind::LampPost => ColorRgba::rgb(255, 232, 140),
+                    };
+                    self.scene.props.push(Prop {
+                        id,
+                        name: format!("{} {}", self.new_prop_kind.label(), id),
+                        kind: self.new_prop_kind,
+                        position: Vec2f::new(-180.0 + (id as f32 % 4.0) * 110.0, 183.0),
+                        scale: 1.0,
+                        color,
+                        behind: true,
+                    });
+                }
+            });
+
+            let mut remove_prop: Option<u32> = None;
+            for prop in &mut self.scene.props {
+                ui.collapsing(format!("{} (#{})", prop.name, prop.id), |ui| {
+                    ui.horizontal(|ui| {
+                        ui.label("X");
+                        ui.add(egui::DragValue::new(&mut prop.position.x).speed(2.0));
+                        ui.label("Y");
+                        ui.add(egui::DragValue::new(&mut prop.position.y).speed(2.0));
+                    });
+                    ui.add(egui::Slider::new(&mut prop.scale, 0.3..=2.2).text("Scale"));
+                    ui.checkbox(&mut prop.behind, "Behind Characters");
+                    if ui.small_button("Remove Prop").clicked() {
+                        remove_prop = Some(prop.id);
+                    }
+                });
+            }
+            if let Some(pid) = remove_prop {
+                self.scene.props.retain(|p| p.id != pid);
+            }
+
+            ui.add_space(8.0);
+            ui.separator();
+            ui.strong("Export Camera");
+            ui.horizontal(|ui| {
+                ui.label("X");
+                ui.add(egui::DragValue::new(&mut self.scene.camera.position.x).speed(2.0));
+                ui.label("Y");
+                ui.add(egui::DragValue::new(&mut self.scene.camera.position.y).speed(2.0));
+            });
+            ui.add(egui::Slider::new(&mut self.scene.camera.zoom, 0.5..=2.2).text("Zoom"));
+        });
+    }
+
+    fn left_rig_tab(&mut self, ui: &mut egui::Ui) {
+        let active_id = self.active_char_id;
+        ui.strong("Custom Bone Armature");
+        ui.add(egui::TextEdit::singleline(&mut self.new_bone_name).hint_text("Bone name"));
+        ui.horizontal(|ui| {
+            if ui.small_button("+ Child Bone").clicked() {
+                if let Some(ch) = self.scene.character_mut(active_id) {
+                    let parent = self.selected_bone;
+                    let name = if self.new_bone_name.trim().is_empty() {
+                        "Bone".to_string()
+                    } else {
+                        self.new_bone_name.trim().to_string()
+                    };
+                    let new_id = ch.add_custom_bone(&name, parent, 48.0);
+                    self.selected_bone = Some(new_id);
+                    self.right_tab = RightTab::Bone;
+                }
+            }
+            if ui.small_button("+ Root Bone").clicked() {
+                if let Some(ch) = self.scene.character_mut(active_id) {
+                    let new_id = ch.add_custom_bone("Root Bone", None, 55.0);
+                    self.selected_bone = Some(new_id);
+                    self.right_tab = RightTab::Bone;
+                }
+            }
+            if ui.small_button("Delete").clicked() {
+                if let Some(bid) = self.selected_bone {
+                    if let Some(ch) = self.scene.character_mut(active_id) {
+                        if ch.delete_bone(bid) {
+                            self.selected_bone = ch.bones.first().map(|b| b.id);
+                            self.active_ik_drag = None;
+                        }
+                    }
+                }
+            }
+        });
+        ui.separator();
+
+        if let Some(ch) = self.scene.character(active_id) {
+            ui.label(egui::RichText::new(format!("{} ({} bones)", ch.name, ch.bones.len())).weak());
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
+                for (bone_id, depth) in ch.hierarchy_order() {
+                    if let Some(bone) = ch.bone(bone_id) {
+                        let indent = "  ".repeat(depth);
+                        let selected = self.selected_bone == Some(bone_id);
+                        let label = format!("{}{} {}", indent, if depth == 0 { "●" } else { "└" }, bone.name);
+                        if ui.selectable_label(selected, label).clicked() {
+                            self.selected_bone = Some(bone_id);
+                            self.right_tab = RightTab::Bone;
+                        }
+                    }
+                }
+            });
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong("Two-Bone IK Chains");
+        let selected_lower = self.selected_bone;
+        if let Some(ch) = self.scene.character_mut(active_id) {
+            if let Some(lower_id) = selected_lower {
+                if let Some(parent_id) = ch.bone(lower_id).and_then(|b| b.parent) {
+                    let cname = format!("{} IK", ch.bone(lower_id).map(|b| b.name.as_str()).unwrap_or("Chain"));
+                    ui.horizontal(|ui| {
+                        if ui.small_button("+ Add IK (CCW)").clicked() && ch.add_ik_chain(&cname, parent_id, lower_id, 1.0) {
+                            self.status_msg = Some((format!("Added IK: {cname}"), false));
+                        }
+                        if ui.small_button("+ Add IK (CW)").clicked() && ch.add_ik_chain(&cname, parent_id, lower_id, -1.0) {
+                            self.status_msg = Some((format!("Added IK: {cname}"), false));
+                        }
+                    });
+                } else {
+                    ui.label(egui::RichText::new("Select a child bone to create an IK chain.").small().weak());
+                }
+            }
+
+            let mut remove_idx: Option<usize> = None;
+            for (idx, chain) in ch.ik_chains.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let dir_label = if chain.bend_sign >= 0.0 { "CCW" } else { "CW" };
+                    ui.label(format!("{} ({}→{})", chain.name, chain.upper_id, chain.lower_id));
+                    if ui.small_button(dir_label).clicked() {
+                        chain.bend_sign = -chain.bend_sign;
+                    }
+                    if ui.small_button("✕").clicked() {
+                        remove_idx = Some(idx);
+                    }
+                });
+            }
+            if let Some(idx) = remove_idx {
+                ch.remove_ik_chain(idx);
+                if self.active_ik_drag == Some(idx) {
+                    self.active_ik_drag = None;
+                }
+            }
+        }
+    }
+
+    pub(super) fn right_panel(&mut self, ctx: &egui::Context) {
+        egui::SidePanel::right("right_panel")
+            .default_width(278.0)
+            .show(ctx, |ui| {
+                ui.horizontal(|ui| {
+                    ui.selectable_value(&mut self.right_tab, RightTab::Bone, "Bone");
+                    ui.selectable_value(&mut self.right_tab, RightTab::Sprite, "Sprite");
+                    ui.selectable_value(&mut self.right_tab, RightTab::Character, "Char");
+                    ui.selectable_value(&mut self.right_tab, RightTab::LipSync, "Lip");
+                });
+                ui.separator();
+
+                match self.right_tab {
+                    RightTab::Bone => self.right_bone_tab(ui),
+                    RightTab::Sprite => self.right_sprite_tab(ui),
+                    RightTab::Character => self.right_character_tab(ui),
+                    RightTab::LipSync => self.right_lipsync_tab(ui),
+                }
+            });
+    }
+
+    fn right_bone_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(bone_id) = self.selected_bone else {
+            ui.label("Select a bone in Rig panel or click on canvas.");
+            return;
+        };
+
+        let active_id = self.active_char_id;
+        let mut pose_action: Option<EditAction> = None;
+        let Some(ch) = self.scene.character_mut(active_id) else {
+            return;
+        };
+        let Some(bone) = ch.bone_mut(bone_id) else {
+            ui.label("Bone not found.");
+            return;
+        };
+
+        ui.label("Rename:");
+        ui.text_edit_singleline(&mut bone.name);
+        ui.label(egui::RichText::new(format!("Bone ID: {}", bone.id)).weak());
+        ui.add_space(6.0);
+
+        let before_rot = bone.local.rotation;
+        let before_pos = bone.local.position;
+        let min_deg = bone.min_rotation.to_degrees();
+        let max_deg = bone.max_rotation.to_degrees();
+        let mut deg = bone.local.rotation.to_degrees().clamp(min_deg, max_deg);
+        ui.label("Local Rotation (limited)");
+        if ui.add(egui::Slider::new(&mut deg, min_deg..=max_deg).suffix("°")).changed() {
+            bone.set_rotation_clamped(deg.to_radians());
+            pose_action = Some(EditAction::BonePose {
+                char_id: active_id, bone_id, before_rot, after_rot: bone.local.rotation,
+                before_pos, after_pos: bone.local.position,
+            });
+        }
+
+        ui.horizontal(|ui| {
+            let mut mn = min_deg;
+            let mut mx = max_deg;
+            ui.label("Min");
+            if ui.add(egui::DragValue::new(&mut mn).speed(1.0).suffix("°")).changed() {
+                bone.min_rotation = mn.min(mx - 1.0).to_radians();
+            }
+            ui.label("Max");
+            if ui.add(egui::DragValue::new(&mut mx).speed(1.0).suffix("°")).changed() {
+                bone.max_rotation = mx.max(mn + 1.0).to_radians();
+            }
+        });
+
+        ui.add_space(6.0);
+        ui.checkbox(&mut bone.pin_position, "Pin to Parent Socket");
+        if bone.pin_position {
+            bone.local.position = bone.rest_position;
+        } else {
+            ui.horizontal(|ui| {
+                ui.label("X");
+                if ui.add(egui::DragValue::new(&mut bone.local.position.x).speed(1.0)).changed() {
+                    bone.rest_position.x = bone.local.position.x;
+                }
+                ui.label("Y");
+                if ui.add(egui::DragValue::new(&mut bone.local.position.y).speed(1.0)).changed() {
+                    bone.rest_position.y = bone.local.position.y;
+                }
+            });
+        }
+
+        ui.add_space(6.0);
+        ui.add(egui::Slider::new(&mut bone.length, 10.0..=220.0).text("Length"));
+        if ui.button("Reset This Bone").clicked() {
+            bone.local.position = bone.rest_position;
+            bone.set_rotation_clamped(bone.rest_rotation);
+            pose_action = Some(EditAction::BonePose {
+                char_id: active_id, bone_id, before_rot, after_rot: bone.local.rotation,
+                before_pos, after_pos: bone.local.position,
+            });
+        }
+
+        if let Some(act) = pose_action {
+            self.history.push(act);
+            if self.auto_key {
+                self.record_keyframe_now();
+            }
+        }
+    }
+
+    fn right_sprite_tab(&mut self, ui: &mut egui::Ui) {
+        let Some(sprite_id) = self.selected_sprite else {
+            ui.label("Import a PNG/JPG sprite in Layers tab and select it here.");
+            return;
+        };
+        let active_id = self.active_char_id;
+        let bone_options: Vec<(u32, String)> = self
+            .scene
+            .character(active_id)
+            .map(|c| c.bones.iter().map(|b| (b.id, b.name.clone())).collect())
+            .unwrap_or_default();
+
+        let Some(sp) = self.scene.sprites.iter_mut().find(|s| s.id == sprite_id) else {
+            ui.label("Sprite not found.");
+            return;
+        };
+
+        ui.label("Name:");
+        ui.text_edit_singleline(&mut sp.name);
+        ui.label("File Path:");
+        if ui.text_edit_singleline(&mut sp.path).lost_focus() {
+            self.tex_cache.invalidate(&sp.path);
+        }
+
+        ui.add_space(6.0);
+        ui.label("Attached Bone:");
+        let curr_label = sp
+            .bone_id
+            .and_then(|id| bone_options.iter().find(|(bid, _)| *bid == id))
+            .map(|(_, n)| n.as_str())
+            .unwrap_or("Free (World Layer)");
+        egui::ComboBox::from_id_salt("sprite_bone_attach")
+            .selected_text(curr_label)
+            .show_ui(ui, |ui| {
+                if ui.selectable_label(sp.bone_id.is_none(), "Free (World Layer)").clicked() {
+                    sp.bone_id = None;
+                    sp.character_id = None;
+                }
+                for (bid, bname) in &bone_options {
+                    if ui.selectable_label(sp.bone_id == Some(*bid), bname).clicked() {
+                        sp.bone_id = Some(*bid);
+                        sp.character_id = Some(active_id);
+                    }
+                }
+            });
+
+        let before_offset = sp.offset;
+        ui.add_space(6.0);
+        let mut moved = false;
+        ui.horizontal(|ui| {
+            ui.label("Offset X");
+            moved |= ui.add(egui::DragValue::new(&mut sp.offset.x).speed(1.5)).changed();
+            ui.label("Y");
+            moved |= ui.add(egui::DragValue::new(&mut sp.offset.y).speed(1.5)).changed();
+        });
+        let after_offset = sp.offset;
+        let mut deg = sp.rotation.to_degrees();
+        if ui.add(egui::Slider::new(&mut deg, -180.0..=180.0).text("Rotation°")).changed() {
+            sp.rotation = deg.to_radians();
+        }
+        ui.add(egui::Slider::new(&mut sp.scale, 0.05..=3.0).text("Scale"));
+        ui.add(egui::Slider::new(&mut sp.opacity, 0.0..=1.0).text("Opacity"));
+        ui.add(egui::DragValue::new(&mut sp.z_order).prefix("Layer Z: "));
+        ui.horizontal(|ui| {
+            ui.checkbox(&mut sp.flip_x, "Flip X");
+            ui.checkbox(&mut sp.visible, "Visible");
+        });
+
+        if moved {
+            self.history.push(EditAction::MoveSprite {
+                sprite_id,
+                before_offset,
+                after_offset,
+            });
+        }
+    }
+
+    fn right_character_tab(&mut self, ui: &mut egui::Ui) {
+        let active_id = self.active_char_id;
+        let mut root_action: Option<EditAction> = None;
+        let mut face_changed = false;
+        let Some(ch) = self.scene.character_mut(active_id) else {
+            return;
+        };
+
+        egui::ScrollArea::vertical().show(ui, |ui| {
+            ui.label("Name:");
+            ui.text_edit_singleline(&mut ch.name);
+
+            let before_pos = ch.root_position;
+            let before_rest = ch.rest_root_position;
+            let mut moved = false;
+            ui.horizontal(|ui| {
+                ui.label("X");
+                if ui.add(egui::DragValue::new(&mut ch.root_position.x).speed(2.0)).changed() {
+                    ch.rest_root_position.x = ch.root_position.x;
+                    moved = true;
+                }
+                ui.label("Y");
+                if ui.add(egui::DragValue::new(&mut ch.root_position.y).speed(2.0)).changed() {
+                    ch.rest_root_position.y = ch.root_position.y;
+                    moved = true;
+                }
+            });
+            if moved {
+                root_action = Some(EditAction::CharacterRoot {
+                    char_id: active_id,
+                    before_pos,
+                    after_pos: ch.root_position,
+                    before_rest,
+                    after_rest: ch.rest_root_position,
+                });
+            }
+
+            ui.add(egui::Slider::new(&mut ch.scale, 0.4..=2.0).text("Scale"));
+            ui.checkbox(&mut ch.flip_x, "Flip Horizontal");
+
+            ui.separator();
+            ui.strong("Expression & Outfit");
+            egui::ComboBox::from_id_salt("expr_style_sel")
+                .selected_text(ch.expression.label())
+                .show_ui(ui, |ui| {
+                    for &ex in Expression::ALL {
+                        ui.selectable_value(&mut ch.expression, ex, ex.label());
+                    }
+                });
+            egui::ComboBox::from_id_salt("outfit_style_sel")
+                .selected_text(ch.outfit.label())
+                .show_ui(ui, |ui| {
+                    for &o in OutfitKind::ALL {
+                        ui.selectable_value(&mut ch.outfit, o, o.label());
+                    }
+                });
+            egui::ComboBox::from_id_salt("hair_style_sel")
+                .selected_text(ch.hair_style.label())
+                .show_ui(ui, |ui| {
+                    for &h in HairStyle::ALL {
+                        ui.selectable_value(&mut ch.hair_style, h, h.label());
+                    }
+                });
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut ch.has_mustache, "Mustache");
+                ui.checkbox(&mut ch.has_beard, "Beard");
+                ui.checkbox(&mut ch.has_bindi, "Bindi");
+            });
+            ui.horizontal(|ui| {
+                ui.label("Mouth:");
+                egui::ComboBox::from_id_salt("mouth_selector")
+                    .selected_text(ch.mouth_shape.label())
+                    .show_ui(ui, |ui| {
+                        for &shape in MouthShape::ALL {
+                            if ui.selectable_value(&mut ch.mouth_shape, shape, shape.label()).changed() {
+                                face_changed = true;
+                            }
+                        }
+                    });
+                if ui.checkbox(&mut ch.blinking, "Blink").changed() {
+                    face_changed = true;
+                }
+            });
+
+            let mut hc = [ch.hair_color.r, ch.hair_color.g, ch.hair_color.b];
+            ui.horizontal(|ui| {
+                ui.label("Hair Color:");
+                if ui.color_edit_button_srgb(&mut hc).changed() {
+                    ch.hair_color = ColorRgba::rgb(hc[0], hc[1], hc[2]);
+                }
+            });
+            for (label, part) in [
+                ("Skin:", "skin"),
+                ("Shirt:", "shirt"),
+                ("Pants:", "pants"),
+                ("Shoe:", "shoe"),
+            ] {
+                let c = ch.sample_color(part);
+                let mut rgb = [c.r, c.g, c.b];
+                ui.horizontal(|ui| {
+                    ui.label(label);
+                    if ui.color_edit_button_srgb(&mut rgb).changed() {
+                        ch.recolor(part, ColorRgba::rgb(rgb[0], rgb[1], rgb[2]));
+                    }
+                });
+            }
+
+            ui.separator();
+            ui.checkbox(&mut ch.show_bubble, "Show Speech Bubble");
+            ui.add(egui::TextEdit::multiline(&mut ch.speech_text).desired_rows(2));
+        });
+
+        if let Some(act) = root_action {
+            self.history.push(act);
+        }
+        if face_changed && self.auto_key {
+            self.record_keyframe_now();
+        }
+    }
+
+    fn right_lipsync_tab(&mut self, ui: &mut egui::Ui) {
+        ui.strong("Automatic Lip-Sync");
+        ui.label("1. Text-to-Lip-Sync (Hindi / English)");
+        ui.add(egui::TextEdit::multiline(&mut self.dialogue_input).desired_rows(3));
+        if ui.button("Generate From Text").clicked() {
+            let events = generate_text_lipsync(&self.dialogue_input, 0.0, self.duration);
+            let count = events.len();
+            self.active_clip_mut().mouth_events = events;
+            let active_id = self.active_char_id;
+            if let Some(ch) = self.scene.character_mut(active_id) {
+                ch.speech_text = self.dialogue_input.clone();
+                ch.show_bubble = true;
+            }
+            self.status_msg = Some((format!("Generated {} lip-sync visemes!", count), false));
+        }
+
+        ui.add_space(10.0);
+        ui.separator();
+        ui.label("2. WAV Audio Auto Lip-Sync");
+        ui.add(egui::TextEdit::singleline(&mut self.wav_path_input).hint_text("C:\\voice.wav"));
+        if ui.button("Analyze WAV & Sync").clicked() {
+            let p = PathBuf::from(self.wav_path_input.trim());
+            match analyze_wav_lipsync(&p, self.fps) {
+                Ok((events, dur)) => {
+                    let count = events.len();
+                    let audio_path = self.wav_path_input.trim().to_string();
+                    let clip = self.active_clip_mut();
+                    clip.mouth_events = events;
+                    clip.audio_path = Some(audio_path);
+                    self.duration = self.duration.max(dur.max(0.5));
+                    self.sync_clip_durations();
+                    self.current_time = 0.0;
+                    self.status_msg = Some((format!("Synced {} visemes ({:.2}s WAV)!", count, dur), false));
+                }
+                Err(e) => self.status_msg = Some((e, true)),
+            }
+        }
+        ui.add_space(8.0);
+        let ev_count = self.active_clip().map(|c| c.mouth_events.len()).unwrap_or(0);
+        ui.label(format!("Viseme Events: {ev_count}"));
+        if ui.button("Clear Lip-Sync").clicked() {
+            if let Some(c) = self.clips.get_mut(&self.active_char_id) {
+                c.mouth_events.clear();
+                c.audio_path = None;
+            }
+        }
+    }
+}

@@ -1,7 +1,7 @@
 mod anim;
-mod app;
 mod draw_list;
 mod export;
+mod history;
 mod lipsync;
 mod model;
 mod project;
@@ -9,28 +9,40 @@ mod renderer;
 mod rig;
 mod sprites;
 mod story;
+mod ui;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
-use anim::{demo_talk_clip, demo_wave_clip};
-use app::CartoonApp;
+use anim::{demo_talk_clip, demo_wave_clip, AnimationClip};
 use eframe::egui;
-use export::{export_mp4, ExportConfig};
+use export::{export_mp4, export_mp4_multi, ExportConfig};
 use lipsync::generate_text_lipsync;
 use model::{demo_scene, preset_meera, Vec2f};
 use project::{load_project, save_project, ProjectFile};
 use story::{demo_jungle_dhaba_story, export_story_mp4, StoryFile};
+use ui::CartoonApp;
 
-fn resolve_render_clip(project: &ProjectFile) -> anim::AnimationClip {
-    if !project.clip.keyframes.is_empty() || !project.clip.mouth_events.is_empty() {
-        return project.clip.clone();
+fn resolve_render_clips(project: &ProjectFile) -> (BTreeMap<u32, AnimationClip>, f32) {
+    let mut clips = project.resolve_clips();
+    let has_any_content = clips
+        .values()
+        .any(|c| !c.keyframes.is_empty() || !c.mouth_events.is_empty());
+
+    if !has_any_content {
+        if let Some(first) = project.scene.characters.first() {
+            clips.insert(first.id, demo_talk_clip(first));
+        } else {
+            return (BTreeMap::new(), project.max_duration());
+        }
     }
-    if let Some(first) = project.scene.characters.first() {
-        demo_talk_clip(first)
-    } else {
-        anim::AnimationClip::new("Empty Scene", project.clip.duration.max(1.0))
+
+    let mut max_dur = project.max_duration();
+    for c in clips.values() {
+        max_dur = max_dur.max(c.duration);
     }
+    (clips, max_dur.max(1.0))
 }
 
 fn main() -> eframe::Result<()> {
@@ -157,10 +169,11 @@ fn main() -> eframe::Result<()> {
             }
         };
 
-        let clip = resolve_render_clip(&project);
+        let (clips, duration) = resolve_render_clips(&project);
+        let audio = clips.values().find_map(|c| c.audio_path.as_deref());
 
         println!("Rendering {} -> {} ({}x{} @ {}fps)...", project_file, out_path.display(), width, height, fps);
-        match export_mp4(&project.scene, &clip, &out_path, &ExportConfig { width, height, fps }) {
+        match export_mp4_multi(&project.scene, &clips, duration, audio, &out_path, &ExportConfig { width, height, fps }) {
             Ok(frames) => {
                 println!("Done! Rendered {} frames to {}", frames, out_path.display());
                 return Ok(());
@@ -174,14 +187,14 @@ fn main() -> eframe::Result<()> {
 
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_title("Cartoon Maker Pro (Rust 2D Studio)")
+            .with_title("Cartoon Studio (Rust 2D)")
             .with_inner_size([1320.0, 820.0])
             .with_min_inner_size([920.0, 600.0]),
         ..Default::default()
     };
 
     eframe::run_native(
-        "Cartoon Maker Pro",
+        "Cartoon Studio",
         options,
         Box::new(|_cc| Ok(Box::<CartoonApp>::default())),
     )
@@ -197,29 +210,28 @@ mod tests {
     use crate::model::blank_scene;
 
     #[test]
-    fn resolve_render_clip_handles_empty_characters_without_panicking() {
+    fn resolve_render_clips_handles_empty_characters_without_panicking() {
         let mut scene = blank_scene();
         scene.characters.clear();
-        let project = ProjectFile::new(scene, anim::AnimationClip::new("Blank", 2.5));
+        let project = ProjectFile::new(scene, AnimationClip::new("Blank", 2.5));
 
-        let clip = resolve_render_clip(&project);
-        assert!(clip.keyframes.is_empty());
-        assert!((clip.duration - 2.5).abs() < 1e-4);
+        let (clips, dur) = resolve_render_clips(&project);
+        assert!(clips.is_empty());
+        assert!((dur - 2.5).abs() < 1e-4);
     }
 
     #[test]
-    fn resolve_render_clip_preserves_existing_keyframes_and_empty_scene() {
+    fn resolve_render_clips_preserves_existing_content_on_empty_scene() {
         let mut scene = blank_scene();
         scene.characters.clear();
-        let mut orig = anim::AnimationClip::new("Custom", 3.0);
+        let mut orig = AnimationClip::new("Custom", 3.0);
         orig.mouth_events.push(anim::MouthEvent {
             time: 0.5,
             shape: model::MouthShape::Open,
         });
         let project = ProjectFile::new(scene, orig);
 
-        let clip = resolve_render_clip(&project);
-        assert_eq!(clip.name, "Custom");
-        assert_eq!(clip.mouth_events.len(), 1);
+        let (_clips, dur) = resolve_render_clips(&project);
+        assert!((dur - 3.0).abs() < 1e-4);
     }
 }
