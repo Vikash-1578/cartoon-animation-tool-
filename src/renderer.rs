@@ -399,6 +399,73 @@ fn draw_speech_bubble(
     painter.galley(bubble_rect.min + pad, galley, Color32::from_rgb(30, 34, 42));
 }
 
+fn darken(c: ColorRgba, amt: f32) -> Color32 {
+    let k = (1.0 - amt).clamp(0.0, 1.0);
+    Color32::from_rgba_unmultiplied(
+        (c.r as f32 * k) as u8,
+        (c.g as f32 * k) as u8,
+        (c.b as f32 * k) as u8,
+        c.a,
+    )
+}
+
+fn lighten(c: ColorRgba, amt: f32) -> Color32 {
+    let k = amt.clamp(0.0, 1.0);
+    Color32::from_rgba_unmultiplied(
+        (c.r as f32 + (255.0 - c.r as f32) * k) as u8,
+        (c.g as f32 + (255.0 - c.g as f32) * k) as u8,
+        (c.b as f32 + (255.0 - c.b as f32) * k) as u8,
+        c.a,
+    )
+}
+
+fn soft_ink(c: ColorRgba) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r.saturating_add(16), c.g.saturating_add(10), c.b.saturating_add(10), c.a)
+}
+
+fn limb_radii(bone_id: u32, width: f32) -> (f32, f32) {
+    match bone_id {
+        4 | 6 => (width * 0.56, width * 0.46),
+        5 | 7 => (width * 0.55, width * 0.43),
+        8 | 10 => (width * 0.56, width * 0.44),
+        9 | 11 => (width * 0.53, width * 0.40),
+        13..=17 | 19..=23 => (width * 0.52, width * 0.40),
+        _ => (width * 0.5, width * 0.5),
+    }
+}
+
+fn draw_tapered_capsule_egui(
+    painter: &Painter,
+    wt: WorldTransform,
+    offset: Vec2f,
+    bone_len: f32,
+    r1: f32,
+    r2: f32,
+    color: Color32,
+    view: &ViewTransform,
+    eff_zoom: f32,
+) {
+    let p_a = view.world_to_screen(wt.transform_point(offset));
+    let p_b = view.world_to_screen(wt.transform_point(Vec2f::new(offset.x + bone_len, offset.y)));
+    let ra = r1 * eff_zoom;
+    let rb = r2 * eff_zoom;
+
+    let d = p_b - p_a;
+    let len = d.length().max(0.001);
+    let nx = -d.y / len;
+    let ny = d.x / len;
+
+    let quad = vec![
+        Pos2::new(p_a.x + nx * ra, p_a.y + ny * ra),
+        Pos2::new(p_b.x + nx * rb, p_b.y + ny * rb),
+        Pos2::new(p_b.x - nx * rb, p_b.y - ny * rb),
+        Pos2::new(p_a.x - nx * ra, p_a.y - ny * ra),
+    ];
+    painter.add(Shape::convex_polygon(quad, color, Stroke::NONE));
+    painter.circle_filled(p_a, ra, color);
+    painter.circle_filled(p_b, rb, color);
+}
+
 fn draw_character_attachments(
     painter: &Painter,
     character: &Character,
@@ -406,6 +473,26 @@ fn draw_character_attachments(
     view: &ViewTransform,
 ) {
     let eff_zoom = view.zoom * character.scale;
+
+    // Smooth rounded pelvis cap uniting hip & thighs seamlessly under the shirt.
+    if let Some(hip_wt) = world.get(&1) {
+        let pants = to_color32(character.sample_color("pants"));
+        let ink = soft_ink(ColorRgba::rgb(42, 34, 48));
+        let base_stroke = (2.2 * eff_zoom).max(1.1);
+        let pts_out = rounded_rect_points(
+            Vec2f::new(4.0, 0.0),
+            24.0 + base_stroke * 1.9 / eff_zoom,
+            60.0 + base_stroke * 1.9 / eff_zoom,
+            13.0,
+            4,
+        );
+        let spts_out: Vec<Pos2> = pts_out.into_iter().map(|p| view.world_to_screen(hip_wt.transform_point(p))).collect();
+        painter.add(Shape::convex_polygon(spts_out, ink, Stroke::NONE));
+
+        let pts = rounded_rect_points(Vec2f::new(4.0, 0.0), 24.0, 60.0, 11.0, 4);
+        let spts: Vec<Pos2> = pts.into_iter().map(|p| view.world_to_screen(hip_wt.transform_point(p))).collect();
+        painter.add(Shape::convex_polygon(spts, pants, Stroke::NONE));
+    }
 
     #[derive(Clone, Copy)]
     struct DrawItem<'a> {
@@ -471,23 +558,107 @@ fn draw_character_attachments(
     for (_, _, entry) in entries {
         match entry {
             RenderEntry::Single(item) => {
-                draw_single_attachment(painter, item.att, item.bone_len, item.wt, character, view, eff_zoom);
+                if item.att.name == "Shirt" {
+                    draw_smooth_torso_egui(painter, item.wt, item.att.fill, soft_ink(item.att.stroke), view, eff_zoom);
+                } else if item.att.name.starts_with("Shoe") {
+                    draw_shoe_egui(painter, item.wt, item.att.offset, item.att.fill, soft_ink(item.att.stroke), view, eff_zoom);
+                } else {
+                    draw_single_attachment(painter, item.bone_id, item.att, item.bone_len, item.wt, character, view, eff_zoom);
+                }
             }
             RenderEntry::LimbGroup(mut items) => {
                 items.sort_by_key(|(prio, _)| *prio);
                 for (_, item) in &items {
-                    draw_attachment_outline(painter, item.att, item.bone_len, item.wt, view, eff_zoom);
+                    draw_attachment_outline(painter, item.bone_id, item.att, item.bone_len, item.wt, view, eff_zoom);
                 }
                 for (_, item) in &items {
-                    draw_attachment_fill(painter, item.att, item.bone_len, item.wt, view, eff_zoom);
+                    draw_attachment_fill(painter, item.bone_id, item.att, item.bone_len, item.wt, view, eff_zoom);
                 }
             }
         }
     }
 }
 
+fn draw_smooth_torso_egui(
+    painter: &Painter,
+    wt: WorldTransform,
+    fill: ColorRgba,
+    ink: Color32,
+    view: &ViewTransform,
+    eff_zoom: f32,
+) {
+    let base_stroke = (2.3 * eff_zoom).max(1.1);
+    let b = Vec2f::new(26.0, 0.0);
+    let len = 40.0;
+    let r_bot = 36.0;
+    let r_top = 34.0;
+    let br = base_stroke / eff_zoom;
+
+    draw_tapered_capsule_egui(painter, wt, b, len, r_bot + br, r_top + br, ink, view, eff_zoom);
+    draw_tapered_capsule_egui(painter, wt, b, len, r_bot, r_top, to_color32(fill), view, eff_zoom);
+    draw_tapered_capsule_egui(
+        painter,
+        wt,
+        Vec2f::new(24.0, 9.0),
+        38.0,
+        r_bot * 0.66,
+        r_top * 0.62,
+        darken(fill, 0.14),
+        view,
+        eff_zoom,
+    );
+    draw_tapered_capsule_egui(
+        painter,
+        wt,
+        Vec2f::new(29.0, -4.0),
+        39.0,
+        r_bot * 0.78,
+        r_top * 0.78,
+        to_color32(fill),
+        view,
+        eff_zoom,
+    );
+    let h = view.world_to_screen(wt.transform_point(Vec2f::new(68.0, -14.0)));
+    painter.add(Shape::ellipse_filled(
+        h,
+        Vec2::new(11.0 * eff_zoom, 7.0 * eff_zoom),
+        Color32::from_rgba_unmultiplied(255, 255, 255, 38),
+    ));
+    let c = view.world_to_screen(wt.transform_point(Vec2f::new(94.0, 0.0)));
+    painter.add(Shape::ellipse_filled(c, Vec2::new(17.0 * eff_zoom, 8.0 * eff_zoom), lighten(fill, 0.55)));
+}
+
+fn draw_shoe_egui(
+    painter: &Painter,
+    wt: WorldTransform,
+    offset: Vec2f,
+    fill: ColorRgba,
+    ink: Color32,
+    view: &ViewTransform,
+    eff_zoom: f32,
+) {
+    let base_stroke = (2.1 * eff_zoom).max(1.0);
+    let br = base_stroke * 1.9 / eff_zoom;
+    let pts_out = rounded_rect_points(offset, 19.0 + br, 38.0 + br, 9.5 + br * 0.5, 4);
+    let spts_out: Vec<Pos2> = pts_out.into_iter().map(|p| view.world_to_screen(wt.transform_point(p))).collect();
+    painter.add(Shape::convex_polygon(spts_out, ink, Stroke::NONE));
+
+    let pts = rounded_rect_points(offset, 19.0, 38.0, 9.0, 4);
+    let spts: Vec<Pos2> = pts.into_iter().map(|p| view.world_to_screen(wt.transform_point(p))).collect();
+    painter.add(Shape::convex_polygon(spts, to_color32(fill), Stroke::NONE));
+
+    let sole = rounded_rect_points(Vec2f::new(offset.x + 6.5, offset.y), 5.2, 35.0, 2.6, 3);
+    let ssole: Vec<Pos2> = sole.into_iter().map(|p| view.world_to_screen(wt.transform_point(p))).collect();
+    painter.add(Shape::convex_polygon(ssole, Color32::from_rgb(248, 248, 250), Stroke::NONE));
+
+    let h = view.world_to_screen(wt.transform_point(Vec2f::new(offset.x - 3.5, offset.y + 8.0)));
+    painter.circle_filled(h, 3.6 * eff_zoom, Color32::from_rgba_unmultiplied(255, 255, 255, 115));
+}
+
+#[allow(clippy::too_many_arguments)]
 fn draw_single_attachment(
     painter: &Painter,
+    bone_id: u32,
     att: &Attachment,
     bone_len: f32,
     wt: WorldTransform,
@@ -496,43 +667,40 @@ fn draw_single_attachment(
     eff_zoom: f32,
 ) {
     let fill = to_color32(att.fill);
-    let stroke = Stroke::new((2.4 * eff_zoom).max(1.0), to_color32(att.stroke));
+    let stroke = Stroke::new((2.3 * eff_zoom).max(1.0), soft_ink(att.stroke));
 
     match &att.kind {
         ShapeKind::Capsule { .. } | ShapeKind::RoundedRect { .. } => {
-            draw_attachment_outline(painter, att, bone_len, wt, view, eff_zoom);
-            draw_attachment_fill(painter, att, bone_len, wt, view, eff_zoom);
+            draw_attachment_outline(painter, bone_id, att, bone_len, wt, view, eff_zoom);
+            draw_attachment_fill(painter, bone_id, att, bone_len, wt, view, eff_zoom);
         }
         ShapeKind::Circle { radius } => {
             let c = view.world_to_screen(wt.transform_point(att.offset));
             painter.circle(c, radius * eff_zoom, fill, stroke);
         }
         ShapeKind::Head { radius } => {
-            draw_cartoon_head(painter, wt, att.offset, *radius, fill, stroke, character, view, eff_zoom);
+            draw_cartoon_head(painter, wt, att.offset, *radius, att.fill, stroke, character, view, eff_zoom);
         }
     }
 }
 
 fn draw_attachment_outline(
     painter: &Painter,
+    bone_id: u32,
     att: &Attachment,
     bone_len: f32,
     wt: WorldTransform,
     view: &ViewTransform,
     eff_zoom: f32,
 ) {
-    let base_stroke = (2.4 * eff_zoom).max(1.0);
-    let outline_color = to_color32(att.stroke);
+    let base_stroke = (2.3 * eff_zoom).max(1.0);
+    let outline_color = soft_ink(att.stroke);
 
     match &att.kind {
         ShapeKind::Capsule { width } => {
-            let start = view.world_to_screen(wt.transform_point(att.offset));
-            let end = view.world_to_screen(wt.transform_point(Vec2f::new(att.offset.x + bone_len, att.offset.y)));
-            let w = width * eff_zoom;
-            let border = (base_stroke * (width / 16.0).clamp(0.65, 1.0)).max(1.0);
-            painter.line_segment([start, end], Stroke::new(w + border * 2.0, outline_color));
-            painter.circle_filled(start, w * 0.5 + border, outline_color);
-            painter.circle_filled(end, w * 0.5 + border, outline_color);
+            let (r1, r2) = limb_radii(bone_id, *width);
+            let border = (base_stroke * (width / 16.0).clamp(0.65, 1.0)).max(1.0) / eff_zoom;
+            draw_tapered_capsule_egui(painter, wt, att.offset, bone_len, r1 + border, r2 + border, outline_color, view, eff_zoom);
         }
         ShapeKind::RoundedRect { width, height, radius } => {
             let pts = rounded_rect_points(att.offset, *width, *height, *radius, 4);
@@ -556,6 +724,7 @@ fn draw_attachment_outline(
 
 fn draw_attachment_fill(
     painter: &Painter,
+    bone_id: u32,
     att: &Attachment,
     bone_len: f32,
     wt: WorldTransform,
@@ -566,12 +735,8 @@ fn draw_attachment_fill(
 
     match &att.kind {
         ShapeKind::Capsule { width } => {
-            let start = view.world_to_screen(wt.transform_point(att.offset));
-            let end = view.world_to_screen(wt.transform_point(Vec2f::new(att.offset.x + bone_len, att.offset.y)));
-            let w = width * eff_zoom;
-            painter.line_segment([start, end], Stroke::new(w, fill));
-            painter.circle_filled(start, w * 0.5, fill);
-            painter.circle_filled(end, w * 0.5, fill);
+            let (r1, r2) = limb_radii(bone_id, *width);
+            draw_tapered_capsule_egui(painter, wt, att.offset, bone_len, r1, r2, fill, view, eff_zoom);
         }
         ShapeKind::RoundedRect { width, height, radius } => {
             let pts = rounded_rect_points(att.offset, *width, *height, *radius, 4);
@@ -595,12 +760,13 @@ fn draw_cartoon_head(
     wt: WorldTransform,
     offset: Vec2f,
     radius: f32,
-    skin: Color32,
+    skin_rgba: ColorRgba,
     stroke: Stroke,
     character: &Character,
     view: &ViewTransform,
     eff_zoom: f32,
 ) {
+    let skin = to_color32(skin_rgba);
     let r = radius * eff_zoom;
     let center = view.world_to_screen(wt.transform_point(offset));
     let hair_color = to_color32(character.hair_color);
@@ -620,8 +786,9 @@ fn draw_cartoon_head(
     painter.circle(ear_l, r * 0.22, skin, stroke);
     painter.circle(ear_r, r * 0.22, skin, stroke);
 
-    // Head circle
-    painter.circle(center, r, skin, stroke);
+    // Head circle with soft cel shading
+    painter.circle(center, r, darken(skin_rgba, 0.08), stroke);
+    painter.circle_filled(hp(radius * 0.07, -radius * 0.06), r * 0.90, skin);
 
     // Hair styles (cleanly above eyebrows/eyes)
     match character.hair_style {

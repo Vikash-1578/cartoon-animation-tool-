@@ -160,6 +160,69 @@ impl Canvas {
         }
     }
 
+    pub fn fill_tapered_capsule(
+        &mut self,
+        ax: f32,
+        ay: f32,
+        r1: f32,
+        bx: f32,
+        by: f32,
+        r2: f32,
+        color: ColorRgba,
+    ) {
+        let max_r = r1.max(r2);
+        if max_r <= 0.1 {
+            return;
+        }
+        let pad = max_r + 1.5;
+        let min_x = (ax.min(bx) - pad).floor().max(0.0) as i32;
+        let min_y = (ay.min(by) - pad).floor().max(0.0) as i32;
+        let max_x = (ax.max(bx) + pad).ceil().min(self.width as f32 - 1.0) as i32;
+        let max_y = (ay.max(by) + pad).ceil().min(self.height as f32 - 1.0) as i32;
+
+        let bax = bx - ax;
+        let bay = by - ay;
+        let l2 = bax * bax + bay * bay;
+        if l2 < 1e-4 {
+            self.fill_circle(ax, ay, max_r, color);
+            return;
+        }
+        let rr = r1 - r2;
+        let a2 = (l2 - rr * rr).max(1e-4);
+        let il2 = 1.0 / l2;
+        let rr_sign = if rr >= 0.0 { 1.0 } else { -1.0 };
+
+        for y in min_y..=max_y {
+            let py = y as f32 + 0.5;
+            let pay = py - ay;
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5;
+                let pax = px - ax;
+                let proj = pax * bax + pay * bay;
+                let z = proj - l2;
+                let xvx = pax * l2 - bax * proj;
+                let xvy = pay * l2 - bay * proj;
+                let x2 = xvx * xvx + xvy * xvy;
+                let y2 = proj * proj * l2;
+                let z2 = z * z * l2;
+                let k = rr_sign * rr * rr * x2;
+
+                let d = if z.signum() * a2 * z2 > k {
+                    (x2 + z2).sqrt() * il2 - r2
+                } else if proj.signum() * a2 * y2 < k {
+                    (x2 + y2).sqrt() * il2 - r1
+                } else {
+                    ((x2 * a2 * il2).sqrt() + proj * rr) * il2 - r1
+                };
+
+                if d < 1.0 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    self.blend_px(x, y, color, cov);
+                }
+            }
+        }
+    }
+
     pub fn fill_capsule(&mut self, ax: f32, ay: f32, bx: f32, by: f32, radius: f32, color: ColorRgba) {
         if radius <= 0.1 {
             return;
@@ -524,9 +587,66 @@ fn draw_export_prop(canvas: &mut Canvas, prop: &Prop, view: &ExportView) {
     }
 }
 
+fn darken(c: ColorRgba, amt: f32) -> ColorRgba {
+    let k = (1.0 - amt).clamp(0.0, 1.0);
+    ColorRgba::rgba((c.r as f32 * k) as u8, (c.g as f32 * k) as u8, (c.b as f32 * k) as u8, c.a)
+}
+
+fn lighten(c: ColorRgba, amt: f32) -> ColorRgba {
+    let k = amt.clamp(0.0, 1.0);
+    ColorRgba::rgba(
+        (c.r as f32 + (255.0 - c.r as f32) * k) as u8,
+        (c.g as f32 + (255.0 - c.g as f32) * k) as u8,
+        (c.b as f32 + (255.0 - c.b as f32) * k) as u8,
+        c.a,
+    )
+}
+
+fn soft_ink(c: ColorRgba) -> ColorRgba {
+    // Slightly warmer, softer studio ink instead of harsh pure black.
+    ColorRgba::rgba(c.r.saturating_add(16), c.g.saturating_add(10), c.b.saturating_add(10), c.a)
+}
+
+fn limb_radii(bone_id: u32, width: f32) -> (f32, f32) {
+    match bone_id {
+        4 | 6 => (width * 0.56, width * 0.46), // Sleeves taper smoothly toward elbow
+        5 | 7 => (width * 0.55, width * 0.43), // Forearms taper toward wrist
+        8 | 10 => (width * 0.56, width * 0.44), // Thighs taper smoothly to knee
+        9 | 11 => (width * 0.53, width * 0.40), // Shins match knee & taper to ankle
+        13..=17 | 19..=23 => (width * 0.52, width * 0.40), // Fingers taper cleanly to tip
+        _ => (width * 0.5, width * 0.5),
+    }
+}
+
 fn draw_export_character(canvas: &mut Canvas, ch: &Character, view: &ExportView) {
     let world = solve_fk(ch);
     let eff_zoom = view.zoom * ch.scale;
+
+    // Draw smooth rounded pelvis cap connecting hip & thighs seamlessly under the shirt.
+    if let Some(hip_wt) = world.get(&1) {
+        let pants = ch.sample_color("pants");
+        let ink = soft_ink(ColorRgba::rgb(42, 34, 48));
+        let base_stroke = (2.2 * eff_zoom).max(1.1);
+        let (px, py) = view.to_px(hip_wt.transform_point(Vec2f::new(4.0, 0.0)));
+        canvas.fill_oriented_rounded_rect(
+            px,
+            py,
+            24.0 * eff_zoom + base_stroke * 1.9,
+            60.0 * eff_zoom + base_stroke * 1.9,
+            13.0 * eff_zoom,
+            world_rot_with_flip(*hip_wt),
+            ink,
+        );
+        canvas.fill_oriented_rounded_rect(
+            px,
+            py,
+            24.0 * eff_zoom,
+            60.0 * eff_zoom,
+            11.0 * eff_zoom,
+            world_rot_with_flip(*hip_wt),
+            pants,
+        );
+    }
 
     #[derive(Clone, Copy)]
     struct DrawItem<'a> {
@@ -593,25 +713,123 @@ fn draw_export_character(canvas: &mut Canvas, ch: &Character, view: &ExportView)
             Entry::Single(item) => {
                 match &item.att.kind {
                     ShapeKind::Head { radius } => {
-                        draw_export_head(canvas, item.wt, item.att.offset, *radius, item.att.fill, item.att.stroke, ch, view, eff_zoom);
+                        draw_export_head(
+                            canvas,
+                            item.wt,
+                            item.att.offset,
+                            *radius,
+                            item.att.fill,
+                            soft_ink(item.att.stroke),
+                            ch,
+                            view,
+                            eff_zoom,
+                        );
+                    }
+                    _ if item.att.name == "Shirt" => {
+                        draw_export_smooth_torso(canvas, item.wt, item.att.fill, soft_ink(item.att.stroke), view, eff_zoom);
+                    }
+                    _ if item.att.name.starts_with("Shoe") => {
+                        draw_export_shoe(canvas, item.wt, item.att.offset, item.att.fill, soft_ink(item.att.stroke), view, eff_zoom);
                     }
                     _ => {
-                        draw_export_att_outline(canvas, item.att, item.bone_len, item.wt, view, eff_zoom);
-                        draw_export_att_fill(canvas, item.att, item.bone_len, item.wt, view, eff_zoom);
+                        draw_export_att_outline(canvas, item.bone_id, item.att, item.bone_len, item.wt, view, eff_zoom);
+                        draw_export_att_fill(canvas, item.bone_id, item.att, item.bone_len, item.wt, view, eff_zoom);
                     }
                 }
             }
             Entry::LimbGroup(mut items) => {
                 items.sort_by_key(|(p, _)| *p);
                 for (_, item) in &items {
-                    draw_export_att_outline(canvas, item.att, item.bone_len, item.wt, view, eff_zoom);
+                    draw_export_att_outline(canvas, item.bone_id, item.att, item.bone_len, item.wt, view, eff_zoom);
                 }
                 for (_, item) in &items {
-                    draw_export_att_fill(canvas, item.att, item.bone_len, item.wt, view, eff_zoom);
+                    draw_export_att_fill(canvas, item.bone_id, item.att, item.bone_len, item.wt, view, eff_zoom);
                 }
             }
         }
     }
+}
+
+fn draw_export_smooth_torso(
+    canvas: &mut Canvas,
+    wt: WorldTransform,
+    fill: ColorRgba,
+    ink: ColorRgba,
+    view: &ExportView,
+    eff_zoom: f32,
+) {
+    // Organic pear/bean tapered cartoon torso with rounded shoulders & subtle cel shading!
+    let base_stroke = (2.3 * eff_zoom).max(1.1);
+    let (bx, by) = view.to_px(wt.transform_point(Vec2f::new(26.0, 0.0)));
+    let (tx, ty) = view.to_px(wt.transform_point(Vec2f::new(66.0, 0.0)));
+    let r_bot = 36.0 * eff_zoom;
+    let r_top = 34.0 * eff_zoom;
+
+    // Outer smooth silhouette
+    canvas.fill_tapered_capsule(bx, by, r_bot + base_stroke, tx, ty, r_top + base_stroke, ink);
+    // Main shirt fill
+    canvas.fill_tapered_capsule(bx, by, r_bot, tx, ty, r_top, fill);
+
+    // Subtle right/bottom cel shadow for soft 3D cartoon volume
+    let (sbx, sby) = view.to_px(wt.transform_point(Vec2f::new(24.0, 9.0)));
+    let (stx, sty) = view.to_px(wt.transform_point(Vec2f::new(62.0, 8.0)));
+    canvas.fill_tapered_capsule(sbx, sby, r_bot * 0.66, stx, sty, r_top * 0.62, darken(fill, 0.14));
+
+    // Re-overlay main left-side lit area so shadow only kisses the lower-right curve
+    let (lbx, lby) = view.to_px(wt.transform_point(Vec2f::new(29.0, -4.0)));
+    let (ltx, lty) = view.to_px(wt.transform_point(Vec2f::new(68.0, -3.5)));
+    canvas.fill_tapered_capsule(lbx, lby, r_bot * 0.78, ltx, lty, r_top * 0.78, fill);
+
+    // Soft top-left highlight sheen
+    let (hx, hy) = view.to_px(wt.transform_point(Vec2f::new(68.0, -14.0)));
+    canvas.fill_ellipse(hx, hy, 11.0 * eff_zoom, 7.0 * eff_zoom, ColorRgba::rgba(255, 255, 255, 38));
+
+    // Crisp cream collar trim at the neck base
+    let (cx, cy) = view.to_px(wt.transform_point(Vec2f::new(94.0, 0.0)));
+    canvas.fill_ellipse(cx, cy, 17.0 * eff_zoom, 8.0 * eff_zoom, lighten(fill, 0.55));
+}
+
+fn draw_export_shoe(
+    canvas: &mut Canvas,
+    wt: WorldTransform,
+    offset: Vec2f,
+    fill: ColorRgba,
+    ink: ColorRgba,
+    view: &ExportView,
+    eff_zoom: f32,
+) {
+    let base_stroke = (2.1 * eff_zoom).max(1.0);
+    let (cx, cy) = view.to_px(wt.transform_point(offset));
+    let rot = world_rot_with_flip(wt);
+
+    // Outer outline
+    canvas.fill_oriented_rounded_rect(
+        cx,
+        cy,
+        (19.0 + base_stroke * 1.9 / eff_zoom) * eff_zoom,
+        (38.0 + base_stroke * 1.9 / eff_zoom) * eff_zoom,
+        (9.5 + base_stroke * 0.9 / eff_zoom) * eff_zoom,
+        rot,
+        ink,
+    );
+    // Main shoe color
+    canvas.fill_oriented_rounded_rect(cx, cy, 19.0 * eff_zoom, 38.0 * eff_zoom, 9.0 * eff_zoom, rot, fill);
+
+    // Crisp white sole stripe along bottom of shoe
+    let (sx, sy) = view.to_px(wt.transform_point(Vec2f::new(offset.x + 6.5, offset.y)));
+    canvas.fill_oriented_rounded_rect(
+        sx,
+        sy,
+        5.2 * eff_zoom,
+        35.0 * eff_zoom,
+        2.6 * eff_zoom,
+        rot,
+        ColorRgba::rgb(248, 248, 250),
+    );
+
+    // Tiny glossy toe highlight
+    let (hx, hy) = view.to_px(wt.transform_point(Vec2f::new(offset.x - 3.5, offset.y + 8.0)));
+    canvas.fill_circle(hx, hy, 3.6 * eff_zoom, ColorRgba::rgba(255, 255, 255, 115));
 }
 
 fn world_rot_with_flip(wt: WorldTransform) -> f32 {
@@ -624,20 +842,22 @@ fn world_rot_with_flip(wt: WorldTransform) -> f32 {
 
 fn draw_export_att_outline(
     canvas: &mut Canvas,
+    bone_id: u32,
     att: &Attachment,
     bone_len: f32,
     wt: WorldTransform,
     view: &ExportView,
     eff_zoom: f32,
 ) {
-    let base_stroke = (2.4 * eff_zoom).max(1.2);
+    let base_stroke = (2.3 * eff_zoom).max(1.1);
+    let ink = soft_ink(att.stroke);
     match &att.kind {
         ShapeKind::Capsule { width } => {
             let (ax, ay) = view.to_px(wt.transform_point(att.offset));
             let (bx, by) = view.to_px(wt.transform_point(Vec2f::new(att.offset.x + bone_len, att.offset.y)));
-            let r = width * 0.5 * eff_zoom;
+            let (r1, r2) = limb_radii(bone_id, *width);
             let border = (base_stroke * (width / 16.0).clamp(0.65, 1.0)).max(1.0);
-            canvas.fill_capsule(ax, ay, bx, by, r + border, att.stroke);
+            canvas.fill_tapered_capsule(ax, ay, r1 * eff_zoom + border, bx, by, r2 * eff_zoom + border, ink);
         }
         ShapeKind::RoundedRect { width, height, radius } => {
             let (cx, cy) = view.to_px(wt.transform_point(att.offset));
@@ -648,12 +868,12 @@ fn draw_export_att_outline(
                 (height + base_stroke * 1.9 / eff_zoom) * eff_zoom,
                 (radius + base_stroke * 0.9 / eff_zoom) * eff_zoom,
                 world_rot_with_flip(wt),
-                att.stroke,
+                ink,
             );
         }
         ShapeKind::Circle { radius } => {
             let (cx, cy) = view.to_px(wt.transform_point(att.offset));
-            canvas.fill_circle(cx, cy, radius * eff_zoom + base_stroke, att.stroke);
+            canvas.fill_circle(cx, cy, radius * eff_zoom + base_stroke, ink);
         }
         ShapeKind::Head { .. } => {}
     }
@@ -661,6 +881,7 @@ fn draw_export_att_outline(
 
 fn draw_export_att_fill(
     canvas: &mut Canvas,
+    bone_id: u32,
     att: &Attachment,
     bone_len: f32,
     wt: WorldTransform,
@@ -671,7 +892,8 @@ fn draw_export_att_fill(
         ShapeKind::Capsule { width } => {
             let (ax, ay) = view.to_px(wt.transform_point(att.offset));
             let (bx, by) = view.to_px(wt.transform_point(Vec2f::new(att.offset.x + bone_len, att.offset.y)));
-            canvas.fill_capsule(ax, ay, bx, by, width * 0.5 * eff_zoom, att.fill);
+            let (r1, r2) = limb_radii(bone_id, *width);
+            canvas.fill_tapered_capsule(ax, ay, r1 * eff_zoom, bx, by, r2 * eff_zoom, att.fill);
         }
         ShapeKind::RoundedRect { width, height, radius } => {
             let (cx, cy) = view.to_px(wt.transform_point(att.offset));
@@ -724,10 +946,12 @@ fn draw_export_head(
     canvas.fill_circle(erx, ery, r * 0.22 + base_stroke, stroke_color);
     canvas.fill_circle(erx, ery, r * 0.22, skin);
 
-    // Main head
+    // Main head with subtle soft cel shading along bottom-right curve
     let (cx, cy) = hp(0.0, 0.0);
     canvas.fill_circle(cx, cy, r + base_stroke, stroke_color);
-    canvas.fill_circle(cx, cy, r, skin);
+    canvas.fill_circle(cx, cy, r, darken(skin, 0.08));
+    let (lcx, lcy) = hp(radius * 0.07, -radius * 0.06);
+    canvas.fill_circle(lcx, lcy, r * 0.90, skin);
 
     // Hair styles (cleanly above eyebrows/eyes)
     match ch.hair_style {
