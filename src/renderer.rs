@@ -1,0 +1,895 @@
+use eframe::egui::{self, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+
+use crate::model::{
+    Attachment, Character, ColorRgba, HairStyle, MouthShape, PlaceKind, Prop, PropKind, Scene,
+    ShapeKind, Vec2f,
+};
+use crate::rig::{ik_effector_world, solve_fk, WorldTransform, DEFAULT_IK_CHAINS};
+
+fn to_color32(c: ColorRgba) -> Color32 {
+    Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
+}
+
+pub struct ViewTransform {
+    pub center: Pos2,
+    pub pan: Vec2,
+    pub zoom: f32,
+}
+
+impl ViewTransform {
+    pub fn world_to_screen(&self, p: Vec2f) -> Pos2 {
+        Pos2::new(
+            self.center.x + (p.x + self.pan.x) * self.zoom,
+            self.center.y + (p.y + self.pan.y) * self.zoom,
+        )
+    }
+
+    pub fn screen_to_world(&self, p: Pos2) -> Vec2f {
+        Vec2f::new(
+            (p.x - self.center.x) / self.zoom - self.pan.x,
+            (p.y - self.center.y) / self.zoom - self.pan.y,
+        )
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn draw_scene(
+    painter: &Painter,
+    rect: Rect,
+    scene: &Scene,
+    view: &ViewTransform,
+    active_char_id: Option<u32>,
+    show_bones: bool,
+    show_ik: bool,
+    selected_bone: Option<u32>,
+    active_ik: Option<usize>,
+    hovered_ik: Option<usize>,
+) {
+    draw_background(painter, rect, scene, view);
+
+    for prop in &scene.props {
+        if prop.behind {
+            draw_prop(painter, prop, view);
+        }
+    }
+
+    // Soft ground shadows under all characters
+    for ch in &scene.characters {
+        let shadow_pos =
+            view.world_to_screen(Vec2f::new(ch.root_position.x, ch.root_position.y + 139.0 * ch.scale));
+        let size = Vec2::new(112.0 * view.zoom * ch.scale, 18.0 * view.zoom * ch.scale);
+        painter.add(Shape::ellipse_filled(
+            shadow_pos,
+            size * 0.5,
+            Color32::from_rgba_unmultiplied(18, 42, 20, 72),
+        ));
+    }
+
+    for character in &scene.characters {
+        let world = solve_fk(character);
+        draw_character_attachments(painter, character, &world, view);
+
+        if character.show_bubble && !character.speech_text.trim().is_empty() {
+            draw_speech_bubble(painter, character, &world, view);
+        }
+
+        let is_active_char = active_char_id == Some(character.id);
+        if is_active_char && show_bones {
+            draw_bones(painter, character, &world, view, selected_bone);
+        }
+        if is_active_char && show_ik {
+            draw_ik_handles(painter, character, &world, view, active_ik, hovered_ik);
+        }
+    }
+
+    for prop in &scene.props {
+        if !prop.behind {
+            draw_prop(painter, prop, view);
+        }
+    }
+}
+
+/// Hit-tests the 4 IK target handles (hands & feet) of a character.
+pub fn hit_test_ik_handle(character: &Character, view: &ViewTransform, screen_pos: Pos2) -> Option<usize> {
+    let world = solve_fk(character);
+    let pick_radius = (15.0 * view.zoom).clamp(12.0, 22.0);
+
+    let mut best: Option<(usize, f32)> = None;
+    for (idx, chain) in DEFAULT_IK_CHAINS.iter().enumerate() {
+        if let Some(pos_w) = ik_effector_world(chain, &world, character) {
+            let pos_s = view.world_to_screen(pos_w);
+            let dist = pos_s.distance(screen_pos);
+            if dist <= pick_radius && best.map_or(true, |(_, bd)| dist < bd) {
+                best = Some((idx, dist));
+            }
+        }
+    }
+    best.map(|(i, _)| i)
+}
+
+/// Hit-tests visible bone segments.
+pub fn hit_test_bone(character: &Character, view: &ViewTransform, screen_pos: Pos2) -> Option<u32> {
+    let world = solve_fk(character);
+    let mut best: Option<(u32, f32)> = None;
+
+    for bone in &character.bones {
+        let Some(wt) = world.get(&bone.id) else {
+            continue;
+        };
+        let a = view.world_to_screen(wt.transform_point(Vec2f::ZERO));
+        let b = view.world_to_screen(wt.tip(bone.length.max(10.0)));
+        let dist = dist_point_to_segment(screen_pos, a, b);
+        let threshold = if bone.length < 22.0 { 9.0 } else { 13.0 };
+        if dist <= threshold && best.map_or(true, |(_, bd)| dist < bd) {
+            best = Some((bone.id, dist));
+        }
+    }
+    best.map(|(id, _)| id)
+}
+
+fn dist_point_to_segment(p: Pos2, a: Pos2, b: Pos2) -> f32 {
+    let ab = b - a;
+    let len_sq = ab.length_sq();
+    if len_sq < 1e-4 {
+        return p.distance(a);
+    }
+    let t = ((p - a).dot(ab) / len_sq).clamp(0.0, 1.0);
+    p.distance(a + ab * t)
+}
+
+fn draw_background(painter: &Painter, rect: Rect, scene: &Scene, view: &ViewTransform) {
+    let mut mesh = Mesh::default();
+    let top = to_color32(scene.sky_top);
+    let bottom = to_color32(scene.sky_bottom);
+    mesh.colored_vertex(rect.left_top(), top);
+    mesh.colored_vertex(rect.right_top(), top);
+    mesh.colored_vertex(rect.right_bottom(), bottom);
+    mesh.colored_vertex(rect.left_bottom(), bottom);
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+
+    let ground_y = view.world_to_screen(Vec2f::new(0.0, 183.0)).y;
+
+    match scene.place {
+        PlaceKind::SunnyPark => {
+            let sun_pos = view.world_to_screen(Vec2f::new(260.0, -185.0));
+            painter.circle_filled(
+                sun_pos,
+                50.0 * view.zoom,
+                Color32::from_rgba_unmultiplied(255, 244, 150, 115),
+            );
+            painter.circle_filled(sun_pos, 35.0 * view.zoom, Color32::from_rgb(255, 224, 92));
+
+            draw_cloud(painter, view.world_to_screen(Vec2f::new(-240.0, -165.0)), 1.0 * view.zoom);
+            draw_cloud(painter, view.world_to_screen(Vec2f::new(70.0, -145.0)), 0.78 * view.zoom);
+
+            let hill1 = view.world_to_screen(Vec2f::new(-190.0, 395.0));
+            painter.circle_filled(hill1, 290.0 * view.zoom, to_color32(scene.hill_color));
+            let hill2 = view.world_to_screen(Vec2f::new(240.0, 425.0));
+            painter.circle_filled(hill2, 260.0 * view.zoom, to_color32(scene.hill_color));
+        }
+        PlaceKind::SunsetCity => {
+            let sun_pos = view.world_to_screen(Vec2f::new(0.0, 120.0));
+            painter.circle_filled(
+                sun_pos,
+                90.0 * view.zoom,
+                Color32::from_rgba_unmultiplied(255, 200, 110, 95),
+            );
+            painter.circle_filled(sun_pos, 62.0 * view.zoom, Color32::from_rgb(255, 198, 92));
+
+            let buildings = [
+                (-380.0, 95.0, 210.0),
+                (-270.0, 80.0, 260.0),
+                (-175.0, 100.0, 180.0),
+                (-60.0, 110.0, 290.0),
+                (65.0, 85.0, 220.0),
+                (165.0, 105.0, 275.0),
+                (285.0, 95.0, 195.0),
+            ];
+            let bcol = to_color32(scene.hill_color);
+            let win_col = Color32::from_rgba_unmultiplied(255, 232, 138, 190);
+            for (bx, bw, bh) in buildings {
+                let p0 = view.world_to_screen(Vec2f::new(bx, 183.0 - bh));
+                let p1 = view.world_to_screen(Vec2f::new(bx + bw, 183.0));
+                painter.rect_filled(Rect::from_min_max(p0, p1), 0.0, bcol);
+                let mut wy = 183.0 - bh + 22.0;
+                while wy < 160.0 {
+                    let mut wx = bx + 14.0;
+                    while wx < bx + bw - 22.0 {
+                        let w0 = view.world_to_screen(Vec2f::new(wx, wy));
+                        let w1 = view.world_to_screen(Vec2f::new(wx + 12.0, wy + 16.0));
+                        painter.rect_filled(Rect::from_min_max(w0, w1), 0.0, win_col);
+                        wx += 24.0;
+                    }
+                    wy += 28.0;
+                }
+            }
+        }
+        PlaceKind::NightForest => {
+            let stars = [
+                (-350.0, -210.0), (-260.0, -150.0), (-180.0, -225.0), (-90.0, -170.0),
+                (-20.0, -215.0), (50.0, -180.0), (140.0, -220.0), (220.0, -160.0),
+                (310.0, -205.0), (360.0, -135.0), (-310.0, -105.0), (190.0, -110.0),
+            ];
+            for (i, (sx, sy)) in stars.into_iter().enumerate() {
+                let p = view.world_to_screen(Vec2f::new(sx, sy));
+                let r = if i % 3 == 0 { 2.8 } else { 1.9 } * view.zoom;
+                painter.circle_filled(p, r, Color32::from_rgb(255, 250, 210));
+            }
+            let moon = view.world_to_screen(Vec2f::new(260.0, -175.0));
+            painter.circle_filled(moon, 42.0 * view.zoom, Color32::from_rgba_unmultiplied(220, 236, 255, 70));
+            painter.circle_filled(moon, 28.0 * view.zoom, Color32::from_rgb(245, 242, 210));
+
+            let pine = to_color32(scene.hill_color);
+            for tx in [-340.0, -240.0, -130.0, -20.0, 90.0, 210.0, 320.0] {
+                let pts = vec![
+                    view.world_to_screen(Vec2f::new(tx, -30.0)),
+                    view.world_to_screen(Vec2f::new(tx - 58.0, 183.0)),
+                    view.world_to_screen(Vec2f::new(tx + 58.0, 183.0)),
+                ];
+                painter.add(Shape::convex_polygon(pts, pine, Stroke::NONE));
+            }
+        }
+        PlaceKind::Classroom => {
+            let b0 = view.world_to_screen(Vec2f::new(-220.0, -130.0));
+            let b1 = view.world_to_screen(Vec2f::new(220.0, 45.0));
+            let board = Rect::from_min_max(b0, b1);
+            painter.rect_filled(board.expand(10.0 * view.zoom), 4.0, Color32::from_rgb(132, 86, 48));
+            painter.rect_filled(board, 2.0, Color32::from_rgb(42, 92, 64));
+
+            let w0 = view.world_to_screen(Vec2f::new(-900.0, 160.0));
+            let w1 = view.world_to_screen(Vec2f::new(900.0, 183.0));
+            painter.rect_filled(Rect::from_min_max(w0, w1), 0.0, to_color32(scene.hill_color));
+        }
+        PlaceKind::Studio => {
+            let c = view.world_to_screen(Vec2f::new(0.0, 40.0));
+            painter.add(Shape::ellipse_filled(
+                c,
+                Vec2::new(420.0 * view.zoom, 220.0 * view.zoom),
+                Color32::from_rgba_unmultiplied(255, 255, 255, 90),
+            ));
+        }
+    }
+
+    let ground_rect = Rect::from_min_max(
+        Pos2::new(rect.left(), ground_y),
+        Pos2::new(rect.right(), rect.bottom()),
+    );
+    painter.rect_filled(ground_rect, 0.0, to_color32(scene.ground_color));
+    let edge = Color32::from_rgb(
+        scene.ground_color.r.saturating_sub(22),
+        scene.ground_color.g.saturating_sub(22),
+        scene.ground_color.b.saturating_sub(22),
+    );
+    painter.line_segment(
+        [Pos2::new(rect.left(), ground_y), Pos2::new(rect.right(), ground_y)],
+        Stroke::new(2.0_f32, edge),
+    );
+}
+
+fn draw_cloud(painter: &Painter, center: Pos2, s: f32) {
+    let c = Color32::from_rgba_unmultiplied(255, 255, 255, 235);
+    painter.circle_filled(center, 26.0 * s, c);
+    painter.circle_filled(center + Vec2::new(-24.0 * s, 8.0 * s), 20.0 * s, c);
+    painter.circle_filled(center + Vec2::new(24.0 * s, 8.0 * s), 22.0 * s, c);
+    painter.rect_filled(
+        Rect::from_center_size(center + Vec2::new(0.0, 16.0 * s), Vec2::new(56.0 * s, 22.0 * s)),
+        8.0 * s,
+        c,
+    );
+}
+
+fn draw_prop(painter: &Painter, prop: &Prop, view: &ViewTransform) {
+    let p = view.world_to_screen(prop.position);
+    let s = prop.scale * view.zoom;
+    let col = to_color32(prop.color);
+    let outline = Color32::from_rgb(42, 34, 48);
+
+    match prop.kind {
+        PropKind::Tree => {
+            let trunk = Rect::from_center_size(
+                Pos2::new(p.x, p.y - 55.0 * s),
+                Vec2::new(22.0 * s, 110.0 * s),
+            );
+            painter.rect(trunk, 6.0 * s, Color32::from_rgb(128, 86, 52), Stroke::new((2.0 * s).max(1.0), outline));
+            painter.circle_filled(Pos2::new(p.x, p.y - 125.0 * s), 52.0 * s, col);
+            painter.circle_filled(Pos2::new(p.x - 38.0 * s, p.y - 102.0 * s), 36.0 * s, col);
+            painter.circle_filled(Pos2::new(p.x + 38.0 * s, p.y - 102.0 * s), 36.0 * s, col);
+            painter.circle_filled(
+                Pos2::new(p.x - 12.0 * s, p.y - 140.0 * s),
+                22.0 * s,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 42),
+            );
+        }
+        PropKind::Bush => {
+            painter.circle_filled(Pos2::new(p.x - 28.0 * s, p.y - 16.0 * s), 22.0 * s, col);
+            painter.circle_filled(Pos2::new(p.x, p.y - 24.0 * s), 28.0 * s, col);
+            painter.circle_filled(Pos2::new(p.x + 28.0 * s, p.y - 16.0 * s), 22.0 * s, col);
+            painter.circle_filled(Pos2::new(p.x - 14.0 * s, p.y - 22.0 * s), 5.0 * s, Color32::from_rgb(255, 112, 148));
+            painter.circle_filled(Pos2::new(p.x + 18.0 * s, p.y - 18.0 * s), 5.0 * s, Color32::from_rgb(255, 212, 82));
+        }
+        PropKind::House => {
+            let body = Rect::from_min_max(
+                Pos2::new(p.x - 65.0 * s, p.y - 95.0 * s),
+                Pos2::new(p.x + 65.0 * s, p.y),
+            );
+            painter.rect(body, 2.0, Color32::from_rgb(245, 228, 198), Stroke::new((1.8 * s).max(1.0), outline));
+            let roof = vec![
+                Pos2::new(p.x - 80.0 * s, p.y - 92.0 * s),
+                Pos2::new(p.x, p.y - 158.0 * s),
+                Pos2::new(p.x + 80.0 * s, p.y - 92.0 * s),
+            ];
+            painter.add(Shape::convex_polygon(roof, col, Stroke::new((1.8 * s).max(1.0), outline)));
+            let door = Rect::from_min_max(Pos2::new(p.x - 16.0 * s, p.y - 48.0 * s), Pos2::new(p.x + 16.0 * s, p.y));
+            painter.rect_filled(door, 3.0, Color32::from_rgb(128, 78, 48));
+            for wx in [-50.0, 24.0] {
+                let win = Rect::from_min_max(
+                    Pos2::new(p.x + wx * s, p.y - 72.0 * s),
+                    Pos2::new(p.x + (wx + 26.0) * s, p.y - 46.0 * s),
+                );
+                painter.rect(win, 2.0, Color32::from_rgb(154, 212, 248), Stroke::new(1.5_f32, outline));
+            }
+        }
+        PropKind::Balloon => {
+            painter.line_segment([p, Pos2::new(p.x, p.y - 72.0 * s)], Stroke::new((1.6 * s).max(1.0), outline));
+            painter.add(Shape::ellipse_filled(
+                Pos2::new(p.x, p.y - 96.0 * s),
+                Vec2::new(22.0 * s, 27.0 * s),
+                col,
+            ));
+            painter.circle_filled(
+                Pos2::new(p.x - 7.0 * s, p.y - 106.0 * s),
+                6.0 * s,
+                Color32::from_rgba_unmultiplied(255, 255, 255, 110),
+            );
+        }
+        PropKind::Bench => {
+            let seat = Rect::from_min_max(Pos2::new(p.x - 54.0 * s, p.y - 28.0 * s), Pos2::new(p.x + 54.0 * s, p.y - 20.0 * s));
+            let back = Rect::from_min_max(Pos2::new(p.x - 54.0 * s, p.y - 50.0 * s), Pos2::new(p.x + 54.0 * s, p.y - 40.0 * s));
+            painter.rect_filled(seat, 2.0, col);
+            painter.rect_filled(back, 2.0, col);
+            for lx in [-40.0, 38.0] {
+                let leg = Rect::from_min_max(Pos2::new(p.x + (lx - 2.0) * s, p.y - 48.0 * s), Pos2::new(p.x + (lx + 4.0) * s, p.y));
+                painter.rect_filled(leg, 0.0, outline);
+            }
+        }
+        PropKind::LampPost => {
+            let pole = Rect::from_min_max(Pos2::new(p.x - 4.0 * s, p.y - 155.0 * s), Pos2::new(p.x + 4.0 * s, p.y));
+            painter.rect_filled(pole, 0.0, Color32::from_rgb(52, 56, 66));
+            painter.circle_filled(Pos2::new(p.x, p.y - 160.0 * s), 24.0 * s, Color32::from_rgba_unmultiplied(255, 232, 140, 80));
+            painter.circle_filled(Pos2::new(p.x, p.y - 160.0 * s), 12.0 * s, Color32::from_rgb(255, 242, 168));
+        }
+    }
+}
+
+fn draw_speech_bubble(
+    painter: &Painter,
+    character: &Character,
+    world: &std::collections::HashMap<u32, WorldTransform>,
+    view: &ViewTransform,
+) {
+    let Some(head_wt) = world.get(&3) else {
+        return;
+    };
+    let head_top = view.world_to_screen(head_wt.transform_point(Vec2f::new(105.0, 0.0)));
+    let dir = if character.flip_x { -1.0 } else { 1.0 };
+    let anchor = Pos2::new(head_top.x + dir * 24.0 * view.zoom, head_top.y - 26.0 * view.zoom);
+
+    let font = egui::FontId::proportional((14.0 * view.zoom).clamp(11.0, 22.0));
+    let galley = painter.layout_no_wrap(character.speech_text.clone(), font, Color32::from_rgb(30, 34, 42));
+    let pad = Vec2::new(14.0, 9.0);
+    let bubble_size = galley.size() + pad * 2.0;
+    let bubble_rect = Rect::from_center_size(
+        Pos2::new(anchor.x, anchor.y - bubble_size.y * 0.5),
+        bubble_size,
+    );
+
+    let stroke = Stroke::new(2.0_f32, Color32::from_rgb(42, 34, 48));
+    painter.rect(bubble_rect, 12.0, Color32::from_rgba_unmultiplied(255, 255, 255, 245), stroke);
+
+    // Tail triangle
+    let tail = vec![
+        Pos2::new(bubble_rect.center().x - dir * 8.0, bubble_rect.bottom() - 1.0),
+        Pos2::new(bubble_rect.center().x - dir * 18.0, bubble_rect.bottom() + 12.0),
+        Pos2::new(bubble_rect.center().x + dir * 6.0, bubble_rect.bottom() - 1.0),
+    ];
+    painter.add(Shape::convex_polygon(tail, Color32::from_rgba_unmultiplied(255, 255, 255, 245), Stroke::NONE));
+
+    painter.galley(bubble_rect.min + pad, galley, Color32::from_rgb(30, 34, 42));
+}
+
+fn draw_character_attachments(
+    painter: &Painter,
+    character: &Character,
+    world: &std::collections::HashMap<u32, WorldTransform>,
+    view: &ViewTransform,
+) {
+    let eff_zoom = view.zoom * character.scale;
+
+    #[derive(Clone, Copy)]
+    struct DrawItem<'a> {
+        bone_id: u32,
+        att: &'a Attachment,
+        bone_len: f32,
+        wt: WorldTransform,
+    }
+
+    let limb_group = |bone_id: u32, kind: &ShapeKind| -> Option<(u8, i32, u8)> {
+        match (bone_id, kind) {
+            (5, ShapeKind::Capsule { .. }) => Some((0, 0, 0)),
+            (12, ShapeKind::RoundedRect { .. }) => Some((0, 0, 1)),
+            (4, ShapeKind::Capsule { .. }) => Some((0, 0, 2)),
+            (7, ShapeKind::Capsule { .. }) => Some((1, 4, 0)),
+            (18, ShapeKind::RoundedRect { .. }) => Some((1, 4, 1)),
+            (6, ShapeKind::Capsule { .. }) => Some((1, 4, 2)),
+            (8, ShapeKind::Capsule { .. }) => Some((2, 1, 0)),
+            (9, ShapeKind::Capsule { .. }) => Some((2, 1, 1)),
+            (10, ShapeKind::Capsule { .. }) => Some((3, 1, 0)),
+            (11, ShapeKind::Capsule { .. }) => Some((3, 1, 1)),
+            _ => None,
+        }
+    };
+
+    enum RenderEntry<'a> {
+        Single(DrawItem<'a>),
+        LimbGroup(Vec<(u8, DrawItem<'a>)>),
+    }
+
+    let mut groups: [Vec<(u8, DrawItem<'_>)>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut group_z = [0_i32, 4, 1, 1];
+    let mut entries: Vec<(i32, u8, RenderEntry<'_>)> = Vec::new();
+
+    for bone in &character.bones {
+        if let Some(wt) = world.get(&bone.id) {
+            for att in &bone.attachments {
+                let item = DrawItem {
+                    bone_id: bone.id,
+                    att,
+                    bone_len: bone.length,
+                    wt: *wt,
+                };
+                if let Some((gid, gz, priority)) = limb_group(bone.id, &att.kind) {
+                    group_z[gid as usize] = gz;
+                    groups[gid as usize].push((priority, item));
+                } else {
+                    let sub_order = if matches!(item.bone_id, 9 | 11) { 2 } else { 1 };
+                    entries.push((att.z_order, sub_order, RenderEntry::Single(item)));
+                }
+            }
+        }
+    }
+
+    for (gid, grp) in groups.into_iter().enumerate() {
+        if !grp.is_empty() {
+            entries.push((group_z[gid], 0, RenderEntry::LimbGroup(grp)));
+        }
+    }
+
+    entries.sort_by_key(|(z, sub, _)| (*z, *sub));
+
+    for (_, _, entry) in entries {
+        match entry {
+            RenderEntry::Single(item) => {
+                draw_single_attachment(painter, item.att, item.bone_len, item.wt, character, view, eff_zoom);
+            }
+            RenderEntry::LimbGroup(mut items) => {
+                items.sort_by_key(|(prio, _)| *prio);
+                for (_, item) in &items {
+                    draw_attachment_outline(painter, item.att, item.bone_len, item.wt, view, eff_zoom);
+                }
+                for (_, item) in &items {
+                    draw_attachment_fill(painter, item.att, item.bone_len, item.wt, view, eff_zoom);
+                }
+            }
+        }
+    }
+}
+
+fn draw_single_attachment(
+    painter: &Painter,
+    att: &Attachment,
+    bone_len: f32,
+    wt: WorldTransform,
+    character: &Character,
+    view: &ViewTransform,
+    eff_zoom: f32,
+) {
+    let fill = to_color32(att.fill);
+    let stroke = Stroke::new((2.4 * eff_zoom).max(1.0), to_color32(att.stroke));
+
+    match &att.kind {
+        ShapeKind::Capsule { .. } | ShapeKind::RoundedRect { .. } => {
+            draw_attachment_outline(painter, att, bone_len, wt, view, eff_zoom);
+            draw_attachment_fill(painter, att, bone_len, wt, view, eff_zoom);
+        }
+        ShapeKind::Circle { radius } => {
+            let c = view.world_to_screen(wt.transform_point(att.offset));
+            painter.circle(c, radius * eff_zoom, fill, stroke);
+        }
+        ShapeKind::Head { radius } => {
+            draw_cartoon_head(painter, wt, att.offset, *radius, fill, stroke, character, view, eff_zoom);
+        }
+    }
+}
+
+fn draw_attachment_outline(
+    painter: &Painter,
+    att: &Attachment,
+    bone_len: f32,
+    wt: WorldTransform,
+    view: &ViewTransform,
+    eff_zoom: f32,
+) {
+    let base_stroke = (2.4 * eff_zoom).max(1.0);
+    let outline_color = to_color32(att.stroke);
+
+    match &att.kind {
+        ShapeKind::Capsule { width } => {
+            let start = view.world_to_screen(wt.transform_point(att.offset));
+            let end = view.world_to_screen(wt.transform_point(Vec2f::new(att.offset.x + bone_len, att.offset.y)));
+            let w = width * eff_zoom;
+            let border = (base_stroke * (width / 16.0).clamp(0.65, 1.0)).max(1.0);
+            painter.line_segment([start, end], Stroke::new(w + border * 2.0, outline_color));
+            painter.circle_filled(start, w * 0.5 + border, outline_color);
+            painter.circle_filled(end, w * 0.5 + border, outline_color);
+        }
+        ShapeKind::RoundedRect { width, height, radius } => {
+            let pts = rounded_rect_points(att.offset, *width, *height, *radius, 4);
+            let screen_pts: Vec<Pos2> = pts
+                .into_iter()
+                .map(|p| view.world_to_screen(wt.transform_point(p)))
+                .collect();
+            painter.add(Shape::convex_polygon(
+                screen_pts,
+                outline_color,
+                Stroke::new(base_stroke * 1.9, outline_color),
+            ));
+        }
+        ShapeKind::Circle { radius } => {
+            let c = view.world_to_screen(wt.transform_point(att.offset));
+            painter.circle_filled(c, radius * eff_zoom + base_stroke, outline_color);
+        }
+        ShapeKind::Head { .. } => {}
+    }
+}
+
+fn draw_attachment_fill(
+    painter: &Painter,
+    att: &Attachment,
+    bone_len: f32,
+    wt: WorldTransform,
+    view: &ViewTransform,
+    eff_zoom: f32,
+) {
+    let fill = to_color32(att.fill);
+
+    match &att.kind {
+        ShapeKind::Capsule { width } => {
+            let start = view.world_to_screen(wt.transform_point(att.offset));
+            let end = view.world_to_screen(wt.transform_point(Vec2f::new(att.offset.x + bone_len, att.offset.y)));
+            let w = width * eff_zoom;
+            painter.line_segment([start, end], Stroke::new(w, fill));
+            painter.circle_filled(start, w * 0.5, fill);
+            painter.circle_filled(end, w * 0.5, fill);
+        }
+        ShapeKind::RoundedRect { width, height, radius } => {
+            let pts = rounded_rect_points(att.offset, *width, *height, *radius, 4);
+            let screen_pts: Vec<Pos2> = pts
+                .into_iter()
+                .map(|p| view.world_to_screen(wt.transform_point(p)))
+                .collect();
+            painter.add(Shape::convex_polygon(screen_pts, fill, Stroke::NONE));
+        }
+        ShapeKind::Circle { radius } => {
+            let c = view.world_to_screen(wt.transform_point(att.offset));
+            painter.circle_filled(c, radius * eff_zoom, fill);
+        }
+        ShapeKind::Head { .. } => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_cartoon_head(
+    painter: &Painter,
+    wt: WorldTransform,
+    offset: Vec2f,
+    radius: f32,
+    skin: Color32,
+    stroke: Stroke,
+    character: &Character,
+    view: &ViewTransform,
+    eff_zoom: f32,
+) {
+    let r = radius * eff_zoom;
+    let center = view.world_to_screen(wt.transform_point(offset));
+    let hair_color = to_color32(character.hair_color);
+    let hp = |up: f32, right: f32| {
+        view.world_to_screen(wt.transform_point(Vec2f::new(offset.x + up, offset.y + right)))
+    };
+
+    // Ponytail behind head
+    if character.hair_style == HairStyle::Ponytail {
+        let p = hp(10.0, -radius * 1.15);
+        painter.circle(p, r * 0.42, hair_color, stroke);
+    }
+
+    // Ears
+    let ear_l = hp(-2.0, -radius * 0.96);
+    let ear_r = hp(-2.0, radius * 0.96);
+    painter.circle(ear_l, r * 0.22, skin, stroke);
+    painter.circle(ear_r, r * 0.22, skin, stroke);
+
+    // Head circle
+    painter.circle(center, r, skin, stroke);
+
+    // Hair styles (cleanly above eyebrows/eyes)
+    match character.hair_style {
+        HairStyle::ShortCap | HairStyle::Ponytail => {
+            let hair_pts: Vec<Pos2> = (0..=14)
+                .map(|i| {
+                    let t = i as f32 / 14.0;
+                    let angle = -1.18 + t * 2.36;
+                    let rad = radius * 1.04;
+                    hp(rad * angle.cos() + 10.0, rad * angle.sin())
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(hair_pts, hair_color, Stroke::NONE));
+        }
+        HairStyle::Spiky => {
+            let dome: Vec<Pos2> = (0..=14)
+                .map(|i| {
+                    let t = i as f32 / 14.0;
+                    let angle = -1.18 + t * 2.36;
+                    let rad = radius * 1.04;
+                    hp(rad * angle.cos() + 10.0, rad * angle.sin())
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(dome, hair_color, Stroke::NONE));
+            let spikes: [(f32, f32, f32); 3] = [
+                (-radius * 0.45, radius * 1.28, -radius * 0.15),
+                (-radius * 0.10, radius * 1.42, radius * 0.22),
+                (radius * 0.22, radius * 1.26, radius * 0.56),
+            ];
+            for (b0, tip_h, b1) in spikes {
+                let mid = (b0 + b1) * 0.5;
+                painter.add(Shape::convex_polygon(
+                    vec![hp(radius * 0.72, b0), hp(tip_h, mid), hp(radius * 0.72, b1)],
+                    hair_color,
+                    Stroke::NONE,
+                ));
+            }
+        }
+        HairStyle::Curly => {
+            let dome: Vec<Pos2> = (0..=12)
+                .map(|i| {
+                    let t = i as f32 / 12.0;
+                    let angle = -1.12 + t * 2.24;
+                    let rad = radius * 0.96;
+                    hp(rad * angle.cos() + 12.0, rad * angle.sin())
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(dome, hair_color, Stroke::NONE));
+            for a in [-0.95_f32, -0.48, 0.0, 0.48, 0.95] {
+                let p = hp(radius * 0.94 * a.cos() + 8.0, radius * 0.94 * a.sin());
+                painter.circle_filled(p, r * 0.28, hair_color);
+            }
+        }
+        HairStyle::Cap => {
+            let dome: Vec<Pos2> = (0..=14)
+                .map(|i| {
+                    let t = i as f32 / 14.0;
+                    let angle = -1.22 + t * 2.44;
+                    let rad = radius * 1.07;
+                    hp(rad * angle.cos() + 12.0, rad * angle.sin())
+                })
+                .collect();
+            painter.add(Shape::convex_polygon(dome, hair_color, Stroke::NONE));
+            let brim_pts = rounded_rect_points(
+                Vec2f::new(offset.x + radius * 0.44, offset.y + radius * 0.55),
+                14.0,
+                radius * 1.02,
+                6.0,
+                3,
+            );
+            let sbrim: Vec<Pos2> = brim_pts.into_iter().map(|p| view.world_to_screen(wt.transform_point(p))).collect();
+            painter.add(Shape::convex_polygon(sbrim, hair_color, Stroke::NONE));
+        }
+    }
+
+    // Expressive eyebrows
+    let brow_up = radius * 0.40;
+    let eye_spread = radius * 0.34;
+    let brow_stroke = Stroke::new((2.6 * eff_zoom).max(1.2), Color32::from_rgb(42, 34, 48));
+    for sign in [-1.0_f32, 1.0] {
+        painter.line_segment(
+            [
+                hp(brow_up + sign * 1.5, sign * eye_spread - 7.5),
+                hp(brow_up - sign * 1.5, sign * eye_spread + 7.5),
+            ],
+            brow_stroke,
+        );
+    }
+
+    // Eyes
+    let eye_up = radius * 0.14;
+    if character.blinking {
+        let blink_stroke = Stroke::new((2.8 * eff_zoom).max(1.2), Color32::from_rgb(42, 34, 48));
+        painter.line_segment([hp(eye_up, -eye_spread - 8.0), hp(eye_up, -eye_spread + 8.0)], blink_stroke);
+        painter.line_segment([hp(eye_up, eye_spread - 8.0), hp(eye_up, eye_spread + 8.0)], blink_stroke);
+    } else {
+        let ew = r * 0.17;
+        for sign in [-1.0_f32, 1.0] {
+            let eye = hp(eye_up, sign * eye_spread);
+            painter.circle(
+                eye,
+                ew,
+                Color32::WHITE,
+                Stroke::new((1.6 * eff_zoom).max(0.8), Color32::from_rgb(42, 34, 48)),
+            );
+            painter.circle_filled(hp(eye_up - 1.0, sign * eye_spread + 2.0), ew * 0.55, Color32::from_rgb(36, 30, 42));
+            painter.circle_filled(hp(eye_up + 2.0, sign * eye_spread + 4.0), ew * 0.22, Color32::WHITE);
+        }
+    }
+
+    // Cheek blush & nose
+    let blush = Color32::from_rgba_unmultiplied(245, 132, 132, 95);
+    painter.circle_filled(hp(-radius * 0.12, -radius * 0.52), r * 0.14, blush);
+    painter.circle_filled(hp(-radius * 0.12, radius * 0.52), r * 0.14, blush);
+    painter.circle_filled(hp(-radius * 0.06, 0.0), r * 0.075, Color32::from_rgb(232, 168, 132));
+
+    // Mouth viseme
+    let m_stroke = Stroke::new((2.6 * eff_zoom).max(1.2), Color32::from_rgb(42, 34, 48));
+    let m_fill = Color32::from_rgb(168, 52, 62);
+    let m_up = -radius * 0.42;
+
+    match character.mouth_shape {
+        MouthShape::Closed => {
+            painter.line_segment([hp(m_up, -12.0), hp(m_up, 12.0)], m_stroke);
+        }
+        MouthShape::Smile => {
+            let pts: Vec<Pos2> = (0..=8)
+                .map(|i| {
+                    let t = (i as f32 / 8.0) * 2.0 - 1.0;
+                    hp(m_up + t * t * 7.0 - 3.0, t * 14.0)
+                })
+                .collect();
+            painter.add(Shape::line(pts, m_stroke));
+        }
+        MouthShape::Small => {
+            painter.circle(hp(m_up, 0.0), r * 0.11, m_fill, m_stroke);
+        }
+        MouthShape::Open => {
+            let pts = rounded_rect_points(Vec2f::new(offset.x + m_up, offset.y), 18.0, 22.0, 8.0, 4);
+            let spts: Vec<Pos2> = pts.into_iter().map(|p| view.world_to_screen(wt.transform_point(p))).collect();
+            painter.add(Shape::convex_polygon(spts, m_fill, m_stroke));
+        }
+        MouthShape::Wide => {
+            let pts = rounded_rect_points(Vec2f::new(offset.x + m_up, offset.y), 11.0, 30.0, 5.0, 4);
+            let spts: Vec<Pos2> = pts.into_iter().map(|p| view.world_to_screen(wt.transform_point(p))).collect();
+            painter.add(Shape::convex_polygon(spts, m_fill, m_stroke));
+        }
+        MouthShape::Round => {
+            painter.circle(hp(m_up, 0.0), r * 0.17, m_fill, m_stroke);
+        }
+    }
+}
+
+fn rounded_rect_points(center: Vec2f, width: f32, height: f32, radius: f32, segs: usize) -> Vec<Vec2f> {
+    let hw = width * 0.5;
+    let hh = height * 0.5;
+    let r = radius.min(hw).min(hh);
+    let corners = [
+        (hw - r, hh - r, 0.0_f32),
+        (-hw + r, hh - r, std::f32::consts::FRAC_PI_2),
+        (-hw + r, -hh + r, std::f32::consts::PI),
+        (hw - r, -hh + r, std::f32::consts::PI * 1.5),
+    ];
+
+    let mut pts = Vec::with_capacity((segs + 1) * 4);
+    for (cx, cy, start) in corners {
+        for i in 0..=segs {
+            let a = start + (i as f32 / segs as f32) * std::f32::consts::FRAC_PI_2;
+            pts.push(Vec2f::new(center.x + cx + r * a.cos(), center.y + cy + r * a.sin()));
+        }
+    }
+    pts
+}
+
+fn draw_bones(
+    painter: &Painter,
+    character: &Character,
+    world: &std::collections::HashMap<u32, WorldTransform>,
+    view: &ViewTransform,
+    selected_bone: Option<u32>,
+) {
+    let eff_zoom = view.zoom * character.scale;
+    for bone in &character.bones {
+        let Some(wt) = world.get(&bone.id) else {
+            continue;
+        };
+
+        let is_selected = selected_bone == Some(bone.id);
+        let fill = if is_selected {
+            Color32::from_rgba_unmultiplied(255, 196, 48, 220)
+        } else {
+            Color32::from_rgba_unmultiplied(235, 245, 255, 175)
+        };
+        let stroke_color = if is_selected {
+            Color32::from_rgb(180, 72, 16)
+        } else {
+            Color32::from_rgb(38, 74, 128)
+        };
+
+        let len = bone.length.max(10.0);
+        let half_w = (len * 0.16).clamp(2.2, 10.0);
+        let joint_r = ((len * 0.14).clamp(2.0, 6.0) * eff_zoom).clamp(2.0, 7.5);
+        let stroke = Stroke::new(
+            if is_selected {
+                2.2_f32
+            } else if len < 22.0 {
+                1.0_f32
+            } else {
+                1.4_f32
+            },
+            stroke_color,
+        );
+
+        let p0 = view.world_to_screen(wt.transform_point(Vec2f::new(0.0, 0.0)));
+        let p1 = view.world_to_screen(wt.transform_point(Vec2f::new(len * 0.22, -half_w)));
+        let p2 = view.world_to_screen(wt.transform_point(Vec2f::new(len, 0.0)));
+        let p3 = view.world_to_screen(wt.transform_point(Vec2f::new(len * 0.22, half_w)));
+
+        painter.add(Shape::convex_polygon(vec![p0, p1, p2, p3], fill, stroke));
+        painter.circle(p0, joint_r, fill, stroke);
+    }
+}
+
+fn draw_ik_handles(
+    painter: &Painter,
+    character: &Character,
+    world: &std::collections::HashMap<u32, WorldTransform>,
+    view: &ViewTransform,
+    active_ik: Option<usize>,
+    hovered_ik: Option<usize>,
+) {
+    for (idx, chain) in DEFAULT_IK_CHAINS.iter().enumerate() {
+        let Some(eff_world) = ik_effector_world(chain, world, character) else {
+            continue;
+        };
+        let p = view.world_to_screen(eff_world);
+        let is_active = active_ik == Some(idx);
+        let is_hovered = hovered_ik == Some(idx);
+
+        let r = if is_active {
+            11.0
+        } else if is_hovered {
+            10.0
+        } else {
+            8.5
+        };
+
+        let fill = if is_active {
+            Color32::from_rgba_unmultiplied(255, 112, 67, 215)
+        } else if is_hovered {
+            Color32::from_rgba_unmultiplied(38, 198, 174, 215)
+        } else {
+            Color32::from_rgba_unmultiplied(26, 188, 156, 165)
+        };
+        let border = if is_active {
+            Color32::from_rgb(160, 44, 18)
+        } else {
+            Color32::from_rgb(14, 92, 78)
+        };
+
+        painter.circle(p, r, fill, Stroke::new(2.0_f32, border));
+        painter.line_segment(
+            [Pos2::new(p.x - 4.0, p.y), Pos2::new(p.x + 4.0, p.y)],
+            Stroke::new(1.3_f32, Color32::WHITE),
+        );
+        painter.line_segment(
+            [Pos2::new(p.x, p.y - 4.0), Pos2::new(p.x, p.y + 4.0)],
+            Stroke::new(1.3_f32, Color32::WHITE),
+        );
+    }
+}

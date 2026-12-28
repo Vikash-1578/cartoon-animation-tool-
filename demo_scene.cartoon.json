@@ -1,0 +1,2961 @@
+{
+  "version": 1,
+  "scene": {
+    "name": "Sunny Park",
+    "place": "SunnyPark",
+    "sky_top": {
+      "r": 96,
+      "g": 178,
+      "b": 250,
+      "a": 255
+    },
+    "sky_bottom": {
+      "r": 208,
+      "g": 240,
+      "b": 255,
+      "a": 255
+    },
+    "ground_color": {
+      "r": 78,
+      "g": 162,
+      "b": 72,
+      "a": 255
+    },
+    "hill_color": {
+      "r": 112,
+      "g": 194,
+      "b": 96,
+      "a": 255
+    },
+    "characters": [
+      {
+        "id": 1,
+        "name": "Chintu",
+        "root_position": {
+          "x": -155.0,
+          "y": 45.0
+        },
+        "bones": [
+          {
+            "id": 1,
+            "name": "Hip (Root)",
+            "parent": null,
+            "local": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "rotation": -1.5707964,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 22.0,
+            "rest_position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rest_rotation": -1.5707964,
+            "min_rotation": -2.2207963,
+            "max_rotation": -0.9207964,
+            "pin_position": false,
+            "attachments": []
+          },
+          {
+            "id": 2,
+            "name": "Torso",
+            "parent": 1,
+            "local": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 95.0,
+            "rest_position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -0.55,
+            "max_rotation": 0.55,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Shirt",
+                "offset": {
+                  "x": 48.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 68,
+                  "g": 146,
+                  "b": 232,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 96.0,
+                    "height": 68.0,
+                    "radius": 20.0
+                  }
+                },
+                "z_order": 2
+              }
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Head",
+            "parent": 2,
+            "local": {
+              "position": {
+                "x": 102.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 72.0,
+            "rest_position": {
+              "x": 102.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -0.65,
+            "max_rotation": 0.65,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Neck",
+                "offset": {
+                  "x": -4.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 24.0,
+                    "height": 22.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 1
+              },
+              {
+                "name": "Head",
+                "offset": {
+                  "x": 46.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Head": {
+                    "radius": 46.0
+                  }
+                },
+                "z_order": 5
+              }
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Upper Arm L",
+            "parent": 2,
+            "local": {
+              "position": {
+                "x": 82.0,
+                "y": -34.0
+              },
+              "rotation": -2.55,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 58.0,
+            "rest_position": {
+              "x": 82.0,
+              "y": -34.0
+            },
+            "rest_rotation": -2.55,
+            "min_rotation": -3.45,
+            "max_rotation": -0.2,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Sleeve L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 48,
+                  "g": 114,
+                  "b": 194,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 22.0
+                  }
+                },
+                "z_order": 0
+              }
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Forearm L",
+            "parent": 4,
+            "local": {
+              "position": {
+                "x": 58.0,
+                "y": 0.0
+              },
+              "rotation": 0.15,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 52.0,
+            "rest_position": {
+              "x": 58.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.15,
+            "min_rotation": 0.0,
+            "max_rotation": 2.4,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Arm L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 17.0
+                  }
+                },
+                "z_order": 0
+              }
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Upper Arm R",
+            "parent": 2,
+            "local": {
+              "position": {
+                "x": 82.0,
+                "y": 34.0
+              },
+              "rotation": 2.55,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 58.0,
+            "rest_position": {
+              "x": 82.0,
+              "y": 34.0
+            },
+            "rest_rotation": 2.55,
+            "min_rotation": 0.2,
+            "max_rotation": 3.45,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Sleeve R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 68,
+                  "g": 146,
+                  "b": 232,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 22.0
+                  }
+                },
+                "z_order": 4
+              }
+            ]
+          },
+          {
+            "id": 7,
+            "name": "Forearm R",
+            "parent": 6,
+            "local": {
+              "position": {
+                "x": 58.0,
+                "y": 0.0
+              },
+              "rotation": -0.15,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 52.0,
+            "rest_position": {
+              "x": 58.0,
+              "y": 0.0
+            },
+            "rest_rotation": -0.15,
+            "min_rotation": -2.4,
+            "max_rotation": 0.0,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Arm R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 17.0
+                  }
+                },
+                "z_order": 4
+              }
+            ]
+          },
+          {
+            "id": 8,
+            "name": "Thigh L",
+            "parent": 1,
+            "local": {
+              "position": {
+                "x": 0.0,
+                "y": -18.0
+              },
+              "rotation": 3.1715927,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 66.0,
+            "rest_position": {
+              "x": 0.0,
+              "y": -18.0
+            },
+            "rest_rotation": 3.1715927,
+            "min_rotation": 1.9915928,
+            "max_rotation": 4.491593,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Pant L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 64,
+                  "g": 78,
+                  "b": 108,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 24.0
+                  }
+                },
+                "z_order": 1
+              }
+            ]
+          },
+          {
+            "id": 9,
+            "name": "Shin L",
+            "parent": 8,
+            "local": {
+              "position": {
+                "x": 66.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 62.0,
+            "rest_position": {
+              "x": 66.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": 0.0,
+            "max_rotation": 2.25,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Leg L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 64,
+                  "g": 78,
+                  "b": 108,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 20.0
+                  }
+                },
+                "z_order": 1
+              },
+              {
+                "name": "Shoe L",
+                "offset": {
+                  "x": 64.0,
+                  "y": 10.0
+                },
+                "fill": {
+                  "r": 225,
+                  "g": 86,
+                  "b": 74,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 18.0,
+                    "height": 36.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 1
+              }
+            ]
+          },
+          {
+            "id": 10,
+            "name": "Thigh R",
+            "parent": 1,
+            "local": {
+              "position": {
+                "x": 0.0,
+                "y": 18.0
+              },
+              "rotation": 3.1115928,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 66.0,
+            "rest_position": {
+              "x": 0.0,
+              "y": 18.0
+            },
+            "rest_rotation": 3.1115928,
+            "min_rotation": 1.7915927,
+            "max_rotation": 4.2915926,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Pant R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 64,
+                  "g": 78,
+                  "b": 108,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 24.0
+                  }
+                },
+                "z_order": 1
+              }
+            ]
+          },
+          {
+            "id": 11,
+            "name": "Shin R",
+            "parent": 10,
+            "local": {
+              "position": {
+                "x": 66.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 62.0,
+            "rest_position": {
+              "x": 66.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -2.25,
+            "max_rotation": 0.0,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Leg R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 64,
+                  "g": 78,
+                  "b": 108,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 20.0
+                  }
+                },
+                "z_order": 1
+              },
+              {
+                "name": "Shoe R",
+                "offset": {
+                  "x": 64.0,
+                  "y": 10.0
+                },
+                "fill": {
+                  "r": 225,
+                  "g": 86,
+                  "b": 74,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 18.0,
+                    "height": 36.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 1
+              }
+            ]
+          },
+          {
+            "id": 12,
+            "name": "Hand L",
+            "parent": 5,
+            "local": {
+              "position": {
+                "x": 50.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 20.0,
+            "rest_position": {
+              "x": 50.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -1.15,
+            "max_rotation": 1.15,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Palm L",
+                "offset": {
+                  "x": 9.5,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 21.0,
+                    "height": 22.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 0
+              }
+            ]
+          },
+          {
+            "id": 13,
+            "name": "Thumb L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 9.0,
+                "y": 9.5
+              },
+              "rotation": 0.88,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 13.5,
+            "rest_position": {
+              "x": 9.0,
+              "y": 9.5
+            },
+            "rest_rotation": 0.88,
+            "min_rotation": 0.029999971,
+            "max_rotation": 1.73,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Thumb L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 6.2
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 14,
+            "name": "Index L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 17.5,
+                "y": 7.5
+              },
+              "rotation": 0.24,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 15.5,
+            "rest_position": {
+              "x": 17.5,
+              "y": 7.5
+            },
+            "rest_rotation": 0.24,
+            "min_rotation": -0.61,
+            "max_rotation": 1.09,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Index L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.4
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 15,
+            "name": "Middle L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 18.5,
+                "y": 2.5
+              },
+              "rotation": 0.05,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 17.5,
+            "rest_position": {
+              "x": 18.5,
+              "y": 2.5
+            },
+            "rest_rotation": 0.05,
+            "min_rotation": -0.8,
+            "max_rotation": 0.90000004,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Middle L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.4
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 16,
+            "name": "Ring L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 18.0,
+                "y": -2.6
+              },
+              "rotation": -0.1,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 16.0,
+            "rest_position": {
+              "x": 18.0,
+              "y": -2.6
+            },
+            "rest_rotation": -0.1,
+            "min_rotation": -0.95000005,
+            "max_rotation": 0.75,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Ring L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.2
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 17,
+            "name": "Pinky L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 16.0,
+                "y": -7.4
+              },
+              "rotation": -0.28,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 12.5,
+            "rest_position": {
+              "x": 16.0,
+              "y": -7.4
+            },
+            "rest_rotation": -0.28,
+            "min_rotation": -1.13,
+            "max_rotation": 0.57000005,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Pinky L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 4.7
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 18,
+            "name": "Hand R",
+            "parent": 7,
+            "local": {
+              "position": {
+                "x": 50.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 20.0,
+            "rest_position": {
+              "x": 50.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -1.15,
+            "max_rotation": 1.15,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Palm R",
+                "offset": {
+                  "x": 9.5,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 21.0,
+                    "height": 22.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 4
+              }
+            ]
+          },
+          {
+            "id": 19,
+            "name": "Thumb R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 9.0,
+                "y": -9.5
+              },
+              "rotation": -0.88,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 13.5,
+            "rest_position": {
+              "x": 9.0,
+              "y": -9.5
+            },
+            "rest_rotation": -0.88,
+            "min_rotation": -1.73,
+            "max_rotation": -0.029999971,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Thumb R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 6.2
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          },
+          {
+            "id": 20,
+            "name": "Index R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 17.5,
+                "y": -7.5
+              },
+              "rotation": -0.24,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 15.5,
+            "rest_position": {
+              "x": 17.5,
+              "y": -7.5
+            },
+            "rest_rotation": -0.24,
+            "min_rotation": -1.09,
+            "max_rotation": 0.61,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Index R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.4
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          },
+          {
+            "id": 21,
+            "name": "Middle R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 18.5,
+                "y": -2.5
+              },
+              "rotation": -0.05,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 17.5,
+            "rest_position": {
+              "x": 18.5,
+              "y": -2.5
+            },
+            "rest_rotation": -0.05,
+            "min_rotation": -0.90000004,
+            "max_rotation": 0.8,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Middle R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.4
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          },
+          {
+            "id": 22,
+            "name": "Ring R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 18.0,
+                "y": 2.6
+              },
+              "rotation": 0.1,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 16.0,
+            "rest_position": {
+              "x": 18.0,
+              "y": 2.6
+            },
+            "rest_rotation": 0.1,
+            "min_rotation": -0.75,
+            "max_rotation": 0.95000005,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Ring R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.2
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          },
+          {
+            "id": 23,
+            "name": "Pinky R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 16.0,
+                "y": 7.4
+              },
+              "rotation": 0.28,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 12.5,
+            "rest_position": {
+              "x": 16.0,
+              "y": 7.4
+            },
+            "rest_rotation": 0.28,
+            "min_rotation": -0.57000005,
+            "max_rotation": 1.13,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Pinky R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 255,
+                  "g": 214,
+                  "b": 173,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 4.7
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          }
+        ],
+        "mouth_shape": "Smile",
+        "blinking": false,
+        "scale": 1.0,
+        "flip_x": false,
+        "hair_style": "Spiky",
+        "hair_color": {
+          "r": 48,
+          "g": 38,
+          "b": 52,
+          "a": 255
+        },
+        "speech_text": "Namaste! Main Chintu hoon!",
+        "show_bubble": true,
+        "rest_root_position": {
+          "x": -155.0,
+          "y": 45.0
+        }
+      },
+      {
+        "id": 2,
+        "name": "Meera",
+        "root_position": {
+          "x": 155.0,
+          "y": 45.0
+        },
+        "bones": [
+          {
+            "id": 1,
+            "name": "Hip (Root)",
+            "parent": null,
+            "local": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "rotation": -1.5707964,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 22.0,
+            "rest_position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rest_rotation": -1.5707964,
+            "min_rotation": -2.2207963,
+            "max_rotation": -0.9207964,
+            "pin_position": false,
+            "attachments": []
+          },
+          {
+            "id": 2,
+            "name": "Torso",
+            "parent": 1,
+            "local": {
+              "position": {
+                "x": 0.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 95.0,
+            "rest_position": {
+              "x": 0.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -0.55,
+            "max_rotation": 0.55,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Shirt",
+                "offset": {
+                  "x": 48.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 232,
+                  "g": 92,
+                  "b": 138,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 96.0,
+                    "height": 68.0,
+                    "radius": 20.0
+                  }
+                },
+                "z_order": 2
+              }
+            ]
+          },
+          {
+            "id": 3,
+            "name": "Head",
+            "parent": 2,
+            "local": {
+              "position": {
+                "x": 102.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 72.0,
+            "rest_position": {
+              "x": 102.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -0.65,
+            "max_rotation": 0.65,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Neck",
+                "offset": {
+                  "x": -4.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 24.0,
+                    "height": 22.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 1
+              },
+              {
+                "name": "Head",
+                "offset": {
+                  "x": 46.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Head": {
+                    "radius": 46.0
+                  }
+                },
+                "z_order": 5
+              }
+            ]
+          },
+          {
+            "id": 4,
+            "name": "Upper Arm L",
+            "parent": 2,
+            "local": {
+              "position": {
+                "x": 82.0,
+                "y": -34.0
+              },
+              "rotation": -2.55,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 58.0,
+            "rest_position": {
+              "x": 82.0,
+              "y": -34.0
+            },
+            "rest_rotation": -2.55,
+            "min_rotation": -3.45,
+            "max_rotation": -0.2,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Sleeve L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 194,
+                  "g": 62,
+                  "b": 106,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 22.0
+                  }
+                },
+                "z_order": 0
+              }
+            ]
+          },
+          {
+            "id": 5,
+            "name": "Forearm L",
+            "parent": 4,
+            "local": {
+              "position": {
+                "x": 58.0,
+                "y": 0.0
+              },
+              "rotation": 0.15,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 52.0,
+            "rest_position": {
+              "x": 58.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.15,
+            "min_rotation": 0.0,
+            "max_rotation": 2.4,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Arm L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 17.0
+                  }
+                },
+                "z_order": 0
+              }
+            ]
+          },
+          {
+            "id": 6,
+            "name": "Upper Arm R",
+            "parent": 2,
+            "local": {
+              "position": {
+                "x": 82.0,
+                "y": 34.0
+              },
+              "rotation": 1.6,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 58.0,
+            "rest_position": {
+              "x": 82.0,
+              "y": 34.0
+            },
+            "rest_rotation": 2.55,
+            "min_rotation": 0.2,
+            "max_rotation": 3.45,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Sleeve R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 232,
+                  "g": 92,
+                  "b": 138,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 22.0
+                  }
+                },
+                "z_order": 4
+              }
+            ]
+          },
+          {
+            "id": 7,
+            "name": "Forearm R",
+            "parent": 6,
+            "local": {
+              "position": {
+                "x": 58.0,
+                "y": 0.0
+              },
+              "rotation": -1.1,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 52.0,
+            "rest_position": {
+              "x": 58.0,
+              "y": 0.0
+            },
+            "rest_rotation": -0.15,
+            "min_rotation": -2.4,
+            "max_rotation": 0.0,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Arm R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 17.0
+                  }
+                },
+                "z_order": 4
+              }
+            ]
+          },
+          {
+            "id": 8,
+            "name": "Thigh L",
+            "parent": 1,
+            "local": {
+              "position": {
+                "x": 0.0,
+                "y": -18.0
+              },
+              "rotation": 3.1715927,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 66.0,
+            "rest_position": {
+              "x": 0.0,
+              "y": -18.0
+            },
+            "rest_rotation": 3.1715927,
+            "min_rotation": 1.9915928,
+            "max_rotation": 4.491593,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Pant L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 112,
+                  "g": 74,
+                  "b": 148,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 24.0
+                  }
+                },
+                "z_order": 1
+              }
+            ]
+          },
+          {
+            "id": 9,
+            "name": "Shin L",
+            "parent": 8,
+            "local": {
+              "position": {
+                "x": 66.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 62.0,
+            "rest_position": {
+              "x": 66.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": 0.0,
+            "max_rotation": 2.25,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Leg L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 112,
+                  "g": 74,
+                  "b": 148,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 20.0
+                  }
+                },
+                "z_order": 1
+              },
+              {
+                "name": "Shoe L",
+                "offset": {
+                  "x": 64.0,
+                  "y": 10.0
+                },
+                "fill": {
+                  "r": 250,
+                  "g": 194,
+                  "b": 64,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 18.0,
+                    "height": 36.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 1
+              }
+            ]
+          },
+          {
+            "id": 10,
+            "name": "Thigh R",
+            "parent": 1,
+            "local": {
+              "position": {
+                "x": 0.0,
+                "y": 18.0
+              },
+              "rotation": 3.1115928,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 66.0,
+            "rest_position": {
+              "x": 0.0,
+              "y": 18.0
+            },
+            "rest_rotation": 3.1115928,
+            "min_rotation": 1.7915927,
+            "max_rotation": 4.2915926,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Pant R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 112,
+                  "g": 74,
+                  "b": 148,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 24.0
+                  }
+                },
+                "z_order": 1
+              }
+            ]
+          },
+          {
+            "id": 11,
+            "name": "Shin R",
+            "parent": 10,
+            "local": {
+              "position": {
+                "x": 66.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 62.0,
+            "rest_position": {
+              "x": 66.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -2.25,
+            "max_rotation": 0.0,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Leg R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 112,
+                  "g": 74,
+                  "b": 148,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 20.0
+                  }
+                },
+                "z_order": 1
+              },
+              {
+                "name": "Shoe R",
+                "offset": {
+                  "x": 64.0,
+                  "y": 10.0
+                },
+                "fill": {
+                  "r": 250,
+                  "g": 194,
+                  "b": 64,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 18.0,
+                    "height": 36.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 1
+              }
+            ]
+          },
+          {
+            "id": 12,
+            "name": "Hand L",
+            "parent": 5,
+            "local": {
+              "position": {
+                "x": 50.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 20.0,
+            "rest_position": {
+              "x": 50.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -1.15,
+            "max_rotation": 1.15,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Palm L",
+                "offset": {
+                  "x": 9.5,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 21.0,
+                    "height": 22.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 0
+              }
+            ]
+          },
+          {
+            "id": 13,
+            "name": "Thumb L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 9.0,
+                "y": 9.5
+              },
+              "rotation": 0.88,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 13.5,
+            "rest_position": {
+              "x": 9.0,
+              "y": 9.5
+            },
+            "rest_rotation": 0.88,
+            "min_rotation": 0.029999971,
+            "max_rotation": 1.73,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Thumb L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 6.2
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 14,
+            "name": "Index L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 17.5,
+                "y": 7.5
+              },
+              "rotation": 0.24,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 15.5,
+            "rest_position": {
+              "x": 17.5,
+              "y": 7.5
+            },
+            "rest_rotation": 0.24,
+            "min_rotation": -0.61,
+            "max_rotation": 1.09,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Index L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.4
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 15,
+            "name": "Middle L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 18.5,
+                "y": 2.5
+              },
+              "rotation": 0.05,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 17.5,
+            "rest_position": {
+              "x": 18.5,
+              "y": 2.5
+            },
+            "rest_rotation": 0.05,
+            "min_rotation": -0.8,
+            "max_rotation": 0.90000004,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Middle L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.4
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 16,
+            "name": "Ring L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 18.0,
+                "y": -2.6
+              },
+              "rotation": -0.1,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 16.0,
+            "rest_position": {
+              "x": 18.0,
+              "y": -2.6
+            },
+            "rest_rotation": -0.1,
+            "min_rotation": -0.95000005,
+            "max_rotation": 0.75,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Ring L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.2
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 17,
+            "name": "Pinky L",
+            "parent": 12,
+            "local": {
+              "position": {
+                "x": 16.0,
+                "y": -7.4
+              },
+              "rotation": -0.28,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 12.5,
+            "rest_position": {
+              "x": 16.0,
+              "y": -7.4
+            },
+            "rest_rotation": -0.28,
+            "min_rotation": -1.13,
+            "max_rotation": 0.57000005,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Pinky L",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 4.7
+                  }
+                },
+                "z_order": -1
+              }
+            ]
+          },
+          {
+            "id": 18,
+            "name": "Hand R",
+            "parent": 7,
+            "local": {
+              "position": {
+                "x": 50.0,
+                "y": 0.0
+              },
+              "rotation": 0.0,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 20.0,
+            "rest_position": {
+              "x": 50.0,
+              "y": 0.0
+            },
+            "rest_rotation": 0.0,
+            "min_rotation": -1.15,
+            "max_rotation": 1.15,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Palm R",
+                "offset": {
+                  "x": 9.5,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "RoundedRect": {
+                    "width": 21.0,
+                    "height": 22.0,
+                    "radius": 8.0
+                  }
+                },
+                "z_order": 4
+              }
+            ]
+          },
+          {
+            "id": 19,
+            "name": "Thumb R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 9.0,
+                "y": -9.5
+              },
+              "rotation": -0.88,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 13.5,
+            "rest_position": {
+              "x": 9.0,
+              "y": -9.5
+            },
+            "rest_rotation": -0.88,
+            "min_rotation": -1.73,
+            "max_rotation": -0.029999971,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Thumb R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 6.2
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          },
+          {
+            "id": 20,
+            "name": "Index R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 17.5,
+                "y": -7.5
+              },
+              "rotation": -0.24,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 15.5,
+            "rest_position": {
+              "x": 17.5,
+              "y": -7.5
+            },
+            "rest_rotation": -0.24,
+            "min_rotation": -1.09,
+            "max_rotation": 0.61,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Index R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.4
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          },
+          {
+            "id": 21,
+            "name": "Middle R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 18.5,
+                "y": -2.5
+              },
+              "rotation": -0.05,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 17.5,
+            "rest_position": {
+              "x": 18.5,
+              "y": -2.5
+            },
+            "rest_rotation": -0.05,
+            "min_rotation": -0.90000004,
+            "max_rotation": 0.8,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Middle R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.4
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          },
+          {
+            "id": 22,
+            "name": "Ring R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 18.0,
+                "y": 2.6
+              },
+              "rotation": 0.1,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 16.0,
+            "rest_position": {
+              "x": 18.0,
+              "y": 2.6
+            },
+            "rest_rotation": 0.1,
+            "min_rotation": -0.75,
+            "max_rotation": 0.95000005,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Ring R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 5.2
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          },
+          {
+            "id": 23,
+            "name": "Pinky R",
+            "parent": 18,
+            "local": {
+              "position": {
+                "x": 16.0,
+                "y": 7.4
+              },
+              "rotation": 0.28,
+              "scale": {
+                "x": 1.0,
+                "y": 1.0
+              }
+            },
+            "length": 12.5,
+            "rest_position": {
+              "x": 16.0,
+              "y": 7.4
+            },
+            "rest_rotation": 0.28,
+            "min_rotation": -0.57000005,
+            "max_rotation": 1.13,
+            "pin_position": true,
+            "attachments": [
+              {
+                "name": "Pinky R",
+                "offset": {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                "fill": {
+                  "r": 246,
+                  "g": 200,
+                  "b": 162,
+                  "a": 255
+                },
+                "stroke": {
+                  "r": 42,
+                  "g": 34,
+                  "b": 48,
+                  "a": 255
+                },
+                "kind": {
+                  "Capsule": {
+                    "width": 4.7
+                  }
+                },
+                "z_order": 3
+              }
+            ]
+          }
+        ],
+        "mouth_shape": "Smile",
+        "blinking": false,
+        "scale": 0.96,
+        "flip_x": true,
+        "hair_style": "Ponytail",
+        "hair_color": {
+          "r": 62,
+          "g": 34,
+          "b": 28,
+          "a": 255
+        },
+        "speech_text": "",
+        "show_bubble": false,
+        "rest_root_position": {
+          "x": 155.0,
+          "y": 45.0
+        }
+      }
+    ],
+    "props": [
+      {
+        "id": 1,
+        "name": "Park Tree",
+        "kind": "Tree",
+        "position": {
+          "x": -285.0,
+          "y": 183.0
+        },
+        "scale": 1.05,
+        "color": {
+          "r": 72,
+          "g": 168,
+          "b": 76,
+          "a": 255
+        },
+        "behind": true
+      },
+      {
+        "id": 2,
+        "name": "Bush",
+        "kind": "Bush",
+        "position": {
+          "x": 225.0,
+          "y": 183.0
+        },
+        "scale": 0.95,
+        "color": {
+          "r": 88,
+          "g": 180,
+          "b": 82,
+          "a": 255
+        },
+        "behind": true
+      }
+    ],
+    "camera": {
+      "position": {
+        "x": 0.0,
+        "y": 0.0
+      },
+      "zoom": 1.0
+    }
+  },
+  "clip": {
+    "name": "Wave Demo",
+    "duration": 3.0,
+    "fps": 30.0,
+    "keyframes": [
+      {
+        "time": 0.0,
+        "bone_rotations": {
+          "1": -1.5707964,
+          "2": 0.0,
+          "3": 0.0,
+          "4": -2.55,
+          "5": 0.15,
+          "6": 2.55,
+          "7": -0.15,
+          "8": 3.1715927,
+          "9": 0.0,
+          "10": 3.1115928,
+          "11": 0.0,
+          "12": 0.0,
+          "13": 0.88,
+          "14": 0.24,
+          "15": 0.05,
+          "16": -0.1,
+          "17": -0.28,
+          "18": 0.0,
+          "19": -0.88,
+          "20": -0.24,
+          "21": -0.05,
+          "22": 0.1,
+          "23": 0.28
+        },
+        "mouth_shape": "Smile",
+        "blinking": false,
+        "easing": "Smooth",
+        "root_offset": {
+          "x": 0.0,
+          "y": 0.0
+        }
+      },
+      {
+        "time": 0.75,
+        "bone_rotations": {
+          "1": -1.5707964,
+          "2": 0.0,
+          "3": 0.1,
+          "4": -2.55,
+          "5": 0.15,
+          "6": 1.45,
+          "7": -1.25,
+          "8": 3.1715927,
+          "9": 0.0,
+          "10": 3.1115928,
+          "11": 0.0,
+          "12": 0.0,
+          "13": 0.88,
+          "14": 0.24,
+          "15": 0.05,
+          "16": -0.1,
+          "17": -0.28,
+          "18": 0.0,
+          "19": -0.88,
+          "20": -0.24,
+          "21": -0.05,
+          "22": 0.1,
+          "23": 0.28
+        },
+        "mouth_shape": "Open",
+        "blinking": false,
+        "easing": "Smooth",
+        "root_offset": {
+          "x": 0.0,
+          "y": 0.0
+        }
+      },
+      {
+        "time": 1.35,
+        "bone_rotations": {
+          "1": -1.5707964,
+          "2": 0.0,
+          "3": -0.08,
+          "4": -2.55,
+          "5": 0.15,
+          "6": 1.45,
+          "7": -0.55,
+          "8": 3.1715927,
+          "9": 0.0,
+          "10": 3.1115928,
+          "11": 0.0,
+          "12": 0.0,
+          "13": 0.88,
+          "14": 0.24,
+          "15": 0.05,
+          "16": -0.1,
+          "17": -0.28,
+          "18": 0.28,
+          "19": -0.88,
+          "20": -0.24,
+          "21": -0.05,
+          "22": 0.1,
+          "23": 0.28
+        },
+        "mouth_shape": "Wide",
+        "blinking": true,
+        "easing": "Smooth",
+        "root_offset": {
+          "x": 0.0,
+          "y": 0.0
+        }
+      },
+      {
+        "time": 1.95,
+        "bone_rotations": {
+          "1": -1.5707964,
+          "2": 0.0,
+          "3": 0.1,
+          "4": -2.55,
+          "5": 0.15,
+          "6": 1.45,
+          "7": -1.45,
+          "8": 3.1715927,
+          "9": 0.0,
+          "10": 3.1115928,
+          "11": 0.0,
+          "12": 0.0,
+          "13": 0.88,
+          "14": 0.24,
+          "15": 0.05,
+          "16": -0.1,
+          "17": -0.28,
+          "18": -0.22,
+          "19": -0.88,
+          "20": -0.24,
+          "21": -0.05,
+          "22": 0.1,
+          "23": 0.28
+        },
+        "mouth_shape": "Open",
+        "blinking": false,
+        "easing": "Smooth",
+        "root_offset": {
+          "x": 0.0,
+          "y": 0.0
+        }
+      },
+      {
+        "time": 3.0,
+        "bone_rotations": {
+          "1": -1.5707964,
+          "2": 0.0,
+          "3": 0.0,
+          "4": -2.55,
+          "5": 0.15,
+          "6": 2.55,
+          "7": -0.15,
+          "8": 3.1715927,
+          "9": 0.0,
+          "10": 3.1115928,
+          "11": 0.0,
+          "12": 0.0,
+          "13": 0.88,
+          "14": 0.24,
+          "15": 0.05,
+          "16": -0.1,
+          "17": -0.28,
+          "18": 0.0,
+          "19": -0.88,
+          "20": -0.24,
+          "21": -0.05,
+          "22": 0.1,
+          "23": 0.28
+        },
+        "mouth_shape": "Smile",
+        "blinking": false,
+        "easing": "Smooth",
+        "root_offset": {
+          "x": 0.0,
+          "y": 0.0
+        }
+      }
+    ],
+    "audio_path": null,
+    "mouth_events": [
+      {
+        "time": 0.2,
+        "shape": "Small"
+      },
+      {
+        "time": 0.25813955,
+        "shape": "Open"
+      },
+      {
+        "time": 0.31627908,
+        "shape": "Closed"
+      },
+      {
+        "time": 0.37441862,
+        "shape": "Open"
+      },
+      {
+        "time": 0.43255815,
+        "shape": "Small"
+      },
+      {
+        "time": 0.54883724,
+        "shape": "Wide"
+      },
+      {
+        "time": 0.6069768,
+        "shape": "Small"
+      },
+      {
+        "time": 0.72325593,
+        "shape": "Round"
+      },
+      {
+        "time": 0.7813955,
+        "shape": "Small"
+      },
+      {
+        "time": 0.8976746,
+        "shape": "Round"
+      },
+      {
+        "time": 0.9558142,
+        "shape": "Closed"
+      },
+      {
+        "time": 1.0139537,
+        "shape": "Small"
+      },
+      {
+        "time": 1.0720932,
+        "shape": "Open"
+      },
+      {
+        "time": 1.1883724,
+        "shape": "Small"
+      },
+      {
+        "time": 1.3627911,
+        "shape": "Round"
+      },
+      {
+        "time": 1.4209306,
+        "shape": "Closed"
+      },
+      {
+        "time": 1.4790702,
+        "shape": "Small"
+      },
+      {
+        "time": 1.5953493,
+        "shape": "Open"
+      },
+      {
+        "time": 1.6534889,
+        "shape": "Small"
+      },
+      {
+        "time": 1.769768,
+        "shape": "Round"
+      },
+      {
+        "time": 1.8860471,
+        "shape": "Small"
+      },
+      {
+        "time": 2.0023263,
+        "shape": "Closed"
+      },
+      {
+        "time": 2.0604658,
+        "shape": "Open"
+      },
+      {
+        "time": 2.1186054,
+        "shape": "Small"
+      },
+      {
+        "time": 2.176745,
+        "shape": "Open"
+      },
+      {
+        "time": 2.2348845,
+        "shape": "Small"
+      },
+      {
+        "time": 2.293024,
+        "shape": "Wide"
+      },
+      {
+        "time": 2.3511636,
+        "shape": "Small"
+      },
+      {
+        "time": 2.4674428,
+        "shape": "Open"
+      },
+      {
+        "time": 2.5255823,
+        "shape": "Wide"
+      },
+      {
+        "time": 2.5837219,
+        "shape": "Small"
+      },
+      {
+        "time": 2.6418614,
+        "shape": "Closed"
+      },
+      {
+        "time": 2.700001,
+        "shape": "Smile"
+      }
+    ]
+  }
+}

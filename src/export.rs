@@ -1,0 +1,1004 @@
+use std::io::Write;
+use std::path::Path;
+use std::process::{Command, Stdio};
+
+use crate::anim::AnimationClip;
+use crate::model::{
+    Attachment, Character, ColorRgba, HairStyle, MouthShape, PlaceKind, Prop, PropKind, Scene,
+    ShapeKind, Vec2f,
+};
+use crate::rig::{solve_fk, WorldTransform};
+
+#[derive(Debug, Clone)]
+pub struct ExportConfig {
+    pub width: u32,
+    pub height: u32,
+    pub fps: u32,
+}
+
+impl Default for ExportConfig {
+    fn default() -> Self {
+        Self {
+            width: 1280,
+            height: 720,
+            fps: 30,
+        }
+    }
+}
+
+/// Fast anti-aliased RGBA pixel canvas for headless high-resolution cartoon rendering.
+pub struct Canvas {
+    pub width: u32,
+    pub height: u32,
+    pub pixels: Vec<u8>,
+}
+
+impl Canvas {
+    pub fn new(width: u32, height: u32) -> Self {
+        Self {
+            width,
+            height,
+            pixels: vec![0; (width as usize) * (height as usize) * 4],
+        }
+    }
+
+    #[inline]
+    fn blend_px(&mut self, x: i32, y: i32, color: ColorRgba, cov: f32) {
+        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 {
+            return;
+        }
+        let a = (color.a as f32 / 255.0) * cov.clamp(0.0, 1.0);
+        if a <= 0.002 {
+            return;
+        }
+        let idx = ((y as usize) * (self.width as usize) + (x as usize)) * 4;
+        let inv = 1.0 - a;
+        self.pixels[idx] = (self.pixels[idx] as f32 * inv + color.r as f32 * a).clamp(0.0, 255.0) as u8;
+        self.pixels[idx + 1] =
+            (self.pixels[idx + 1] as f32 * inv + color.g as f32 * a).clamp(0.0, 255.0) as u8;
+        self.pixels[idx + 2] =
+            (self.pixels[idx + 2] as f32 * inv + color.b as f32 * a).clamp(0.0, 255.0) as u8;
+        self.pixels[idx + 3] = 255;
+    }
+
+    pub fn fill_vertical_gradient(&mut self, top: ColorRgba, bottom: ColorRgba) {
+        let h = self.height.max(1) as f32;
+        let w = self.width as usize;
+        for y in 0..self.height as usize {
+            let t = y as f32 / h;
+            let r = (top.r as f32 + (bottom.r as f32 - top.r as f32) * t) as u8;
+            let g = (top.g as f32 + (bottom.g as f32 - top.g as f32) * t) as u8;
+            let b = (top.b as f32 + (bottom.b as f32 - top.b as f32) * t) as u8;
+            let row = y * w * 4;
+            for x in 0..w {
+                let i = row + x * 4;
+                self.pixels[i] = r;
+                self.pixels[i + 1] = g;
+                self.pixels[i + 2] = b;
+                self.pixels[i + 3] = 255;
+            }
+        }
+    }
+
+    pub fn fill_rect(&mut self, x0: f32, y0: f32, x1: f32, y1: f32, color: ColorRgba) {
+        let min_x = x0.floor().max(0.0) as i32;
+        let min_y = y0.floor().max(0.0) as i32;
+        let max_x = x1.ceil().min(self.width as f32 - 1.0) as i32;
+        let max_y = y1.ceil().min(self.height as f32 - 1.0) as i32;
+        for y in min_y..=max_y {
+            for x in min_x..=max_x {
+                self.blend_px(x, y, color, 1.0);
+            }
+        }
+    }
+
+    pub fn fill_circle(&mut self, cx: f32, cy: f32, r: f32, color: ColorRgba) {
+        if r <= 0.1 {
+            return;
+        }
+        let pad = r + 1.5;
+        let min_x = (cx - pad).floor().max(0.0) as i32;
+        let min_y = (cy - pad).floor().max(0.0) as i32;
+        let max_x = (cx + pad).ceil().min(self.width as f32 - 1.0) as i32;
+        let max_y = (cy + pad).ceil().min(self.height as f32 - 1.0) as i32;
+        for y in min_y..=max_y {
+            let dy = y as f32 + 0.5 - cy;
+            for x in min_x..=max_x {
+                let dx = x as f32 + 0.5 - cx;
+                let d = (dx * dx + dy * dy).sqrt() - r;
+                if d < 1.0 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    self.blend_px(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    #[allow(dead_code)]
+    pub fn stroke_circle(&mut self, cx: f32, cy: f32, r: f32, thickness: f32, color: ColorRgba) {
+        if r <= 0.1 || thickness <= 0.1 {
+            return;
+        }
+        let half = thickness * 0.5;
+        let pad = r + half + 1.5;
+        let min_x = (cx - pad).floor().max(0.0) as i32;
+        let min_y = (cy - pad).floor().max(0.0) as i32;
+        let max_x = (cx + pad).ceil().min(self.width as f32 - 1.0) as i32;
+        let max_y = (cy + pad).ceil().min(self.height as f32 - 1.0) as i32;
+        for y in min_y..=max_y {
+            let dy = y as f32 + 0.5 - cy;
+            for x in min_x..=max_x {
+                let dx = x as f32 + 0.5 - cx;
+                let d = ((dx * dx + dy * dy).sqrt() - r).abs() - half;
+                if d < 1.0 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    self.blend_px(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    pub fn fill_ellipse(&mut self, cx: f32, cy: f32, rx: f32, ry: f32, color: ColorRgba) {
+        if rx <= 0.2 || ry <= 0.2 {
+            return;
+        }
+        let min_x = (cx - rx - 1.5).floor().max(0.0) as i32;
+        let min_y = (cy - ry - 1.5).floor().max(0.0) as i32;
+        let max_x = (cx + rx + 1.5).ceil().min(self.width as f32 - 1.0) as i32;
+        let max_y = (cy + ry + 1.5).ceil().min(self.height as f32 - 1.0) as i32;
+        for y in min_y..=max_y {
+            let ny = (y as f32 + 0.5 - cy) / ry;
+            for x in min_x..=max_x {
+                let nx = (x as f32 + 0.5 - cx) / rx;
+                let q = (nx * nx + ny * ny).sqrt();
+                let d = (q - 1.0) * rx.min(ry);
+                if d < 1.0 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    self.blend_px(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    pub fn fill_capsule(&mut self, ax: f32, ay: f32, bx: f32, by: f32, radius: f32, color: ColorRgba) {
+        if radius <= 0.1 {
+            return;
+        }
+        let pad = radius + 1.5;
+        let min_x = ax.min(bx).sub_pad(pad).floor().max(0.0) as i32;
+        let min_y = ay.min(by).sub_pad(pad).floor().max(0.0) as i32;
+        let max_x = (ax.max(bx) + pad).ceil().min(self.width as f32 - 1.0) as i32;
+        let max_y = (ay.max(by) + pad).ceil().min(self.height as f32 - 1.0) as i32;
+
+        let abx = bx - ax;
+        let aby = by - ay;
+        let ab_sq = (abx * abx + aby * aby).max(1e-5);
+
+        for y in min_y..=max_y {
+            let py = y as f32 + 0.5;
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5;
+                let pax = px - ax;
+                let pay = py - ay;
+                let t = ((pax * abx + pay * aby) / ab_sq).clamp(0.0, 1.0);
+                let dx = pax - abx * t;
+                let dy = pay - aby * t;
+                let d = (dx * dx + dy * dy).sqrt() - radius;
+                if d < 1.0 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    self.blend_px(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    /// Filled oriented rounded box centered at `(cx, cy)` with rotation `rot` (radians).
+    #[allow(clippy::too_many_arguments)]
+    pub fn fill_oriented_rounded_rect(
+        &mut self,
+        cx: f32,
+        cy: f32,
+        width: f32,
+        height: f32,
+        corner_r: f32,
+        rot: f32,
+        color: ColorRgba,
+    ) {
+        let hw = width * 0.5;
+        let hh = height * 0.5;
+        let r = corner_r.min(hw).min(hh).max(0.0);
+        let max_extent = (hw * hw + hh * hh).sqrt() + 2.0;
+
+        let min_x = (cx - max_extent).floor().max(0.0) as i32;
+        let min_y = (cy - max_extent).floor().max(0.0) as i32;
+        let max_x = (cx + max_extent).ceil().min(self.width as f32 - 1.0) as i32;
+        let max_y = (cy + max_extent).ceil().min(self.height as f32 - 1.0) as i32;
+
+        let (sin, cos) = rot.sin_cos();
+        let bx = (hw - r).max(0.0);
+        let by = (hh - r).max(0.0);
+
+        for y in min_y..=max_y {
+            let py = y as f32 + 0.5 - cy;
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5 - cx;
+                // Rotate into local box frame
+                let lx = (px * cos + py * sin).abs();
+                let ly = (-px * sin + py * cos).abs();
+                let qx = (lx - bx).max(0.0);
+                let qy = (ly - by).max(0.0);
+                let outside = (qx * qx + qy * qy).sqrt();
+                let inside = (lx - bx).max(ly - by).min(0.0);
+                let d = outside + inside - r;
+                if d < 1.0 {
+                    let cov = (0.5 - d).clamp(0.0, 1.0);
+                    self.blend_px(x, y, color, cov);
+                }
+            }
+        }
+    }
+
+    pub fn fill_polygon(&mut self, pts: &[(f32, f32)], color: ColorRgba) {
+        if pts.len() < 3 {
+            return;
+        }
+        let mut min_x = f32::MAX;
+        let mut min_y = f32::MAX;
+        let mut max_x = f32::MIN;
+        let mut max_y = f32::MIN;
+        for &(x, y) in pts {
+            min_x = min_x.min(x);
+            min_y = min_y.min(y);
+            max_x = max_x.max(x);
+            max_y = max_y.max(y);
+        }
+        let x0 = min_x.floor().max(0.0) as i32;
+        let y0 = min_y.floor().max(0.0) as i32;
+        let x1 = max_x.ceil().min(self.width as f32 - 1.0) as i32;
+        let y1 = max_y.ceil().min(self.height as f32 - 1.0) as i32;
+
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                // 2x2 sub-pixel supersampling for smooth anti-aliased polygon edges.
+                let mut hits = 0u8;
+                for sy in [0.25_f32, 0.75] {
+                    for sx in [0.25_f32, 0.75] {
+                        if point_in_poly(x as f32 + sx, y as f32 + sy, pts) {
+                            hits += 1;
+                        }
+                    }
+                }
+                if hits > 0 {
+                    self.blend_px(x, y, color, hits as f32 * 0.25);
+                }
+            }
+        }
+    }
+}
+
+trait SubPad {
+    fn sub_pad(self, pad: f32) -> f32;
+}
+impl SubPad for f32 {
+    fn sub_pad(self, pad: f32) -> f32 {
+        self - pad
+    }
+}
+
+fn point_in_poly(x: f32, y: f32, pts: &[(f32, f32)]) -> bool {
+    let mut inside = false;
+    let mut j = pts.len() - 1;
+    for i in 0..pts.len() {
+        let (xi, yi) = pts[i];
+        let (xj, yj) = pts[j];
+        let intersect = ((yi > y) != (yj > y)) && (x < (xj - xi) * (y - yi) / (yj - yi + 1e-6) + xi);
+        if intersect {
+            inside = !inside;
+        }
+        j = i;
+    }
+    inside
+}
+
+struct ExportView {
+    cx: f32,
+    cy: f32,
+    pan: Vec2f,
+    zoom: f32,
+}
+
+impl ExportView {
+    fn to_px(&self, p: Vec2f) -> (f32, f32) {
+        (
+            self.cx + (p.x - self.pan.x) * self.zoom,
+            self.cy + (p.y - self.pan.y) * self.zoom,
+        )
+    }
+}
+
+/// Renders one complete frame of `scene` at `(width x height)` into an RGBA buffer.
+pub fn render_frame_rgba(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
+    let mut canvas = Canvas::new(width, height);
+    let base_zoom = (width as f32 / 860.0).min(height as f32 / 500.0);
+    let view = ExportView {
+        cx: width as f32 * 0.5,
+        cy: height as f32 * 0.54,
+        pan: scene.camera.position,
+        zoom: (base_zoom * scene.camera.zoom).max(0.2),
+    };
+
+    draw_export_background(&mut canvas, scene, &view);
+
+    for prop in &scene.props {
+        if prop.behind {
+            draw_export_prop(&mut canvas, prop, &view);
+        }
+    }
+
+    for ch in &scene.characters {
+        let (sx, sy) = view.to_px(Vec2f::new(ch.root_position.x, ch.root_position.y + 138.0 * ch.scale));
+        canvas.fill_ellipse(
+            sx,
+            sy,
+            56.0 * view.zoom * ch.scale,
+            9.5 * view.zoom * ch.scale,
+            ColorRgba::rgba(16, 36, 18, 72),
+        );
+    }
+
+    for ch in &scene.characters {
+        draw_export_character(&mut canvas, ch, &view);
+    }
+
+    for prop in &scene.props {
+        if !prop.behind {
+            draw_export_prop(&mut canvas, prop, &view);
+        }
+    }
+
+    canvas.pixels
+}
+
+fn draw_export_background(canvas: &mut Canvas, scene: &Scene, view: &ExportView) {
+    canvas.fill_vertical_gradient(scene.sky_top, scene.sky_bottom);
+    let w = canvas.width as f32;
+    let h = canvas.height as f32;
+    let (_, ground_y) = view.to_px(Vec2f::new(0.0, 183.0));
+
+    match scene.place {
+        PlaceKind::SunnyPark => {
+            let (sx, sy) = view.to_px(Vec2f::new(260.0, -185.0));
+            canvas.fill_circle(sx, sy, 52.0 * view.zoom, ColorRgba::rgba(255, 244, 150, 110));
+            canvas.fill_circle(sx, sy, 36.0 * view.zoom, ColorRgba::rgb(255, 224, 92));
+
+            draw_export_cloud(canvas, view, Vec2f::new(-240.0, -165.0), 1.0);
+            draw_export_cloud(canvas, view, Vec2f::new(70.0, -145.0), 0.78);
+
+            let (h1x, h1y) = view.to_px(Vec2f::new(-190.0, 395.0));
+            canvas.fill_circle(h1x, h1y, 290.0 * view.zoom, scene.hill_color);
+            let (h2x, h2y) = view.to_px(Vec2f::new(240.0, 425.0));
+            canvas.fill_circle(h2x, h2y, 260.0 * view.zoom, scene.hill_color);
+        }
+        PlaceKind::SunsetCity => {
+            let (sx, sy) = view.to_px(Vec2f::new(0.0, 120.0));
+            canvas.fill_circle(sx, sy, 90.0 * view.zoom, ColorRgba::rgba(255, 200, 110, 95));
+            canvas.fill_circle(sx, sy, 62.0 * view.zoom, ColorRgba::rgb(255, 198, 92));
+
+            let buildings = [
+                (-380.0, 95.0, 210.0),
+                (-270.0, 80.0, 260.0),
+                (-175.0, 100.0, 180.0),
+                (-60.0, 110.0, 290.0),
+                (65.0, 85.0, 220.0),
+                (165.0, 105.0, 275.0),
+                (285.0, 95.0, 195.0),
+            ];
+            for (bx, bw, bh) in buildings {
+                let (x0, y0) = view.to_px(Vec2f::new(bx, 183.0 - bh));
+                let (x1, y1) = view.to_px(Vec2f::new(bx + bw, 183.0));
+                canvas.fill_rect(x0, y0, x1, y1, scene.hill_color);
+                // Glowing windows
+                let mut wy = 183.0 - bh + 22.0;
+                while wy < 160.0 {
+                    let mut wx = bx + 14.0;
+                    while wx < bx + bw - 22.0 {
+                        let (wx0, wy0) = view.to_px(Vec2f::new(wx, wy));
+                        let (wx1, wy1) = view.to_px(Vec2f::new(wx + 12.0, wy + 16.0));
+                        canvas.fill_rect(wx0, wy0, wx1, wy1, ColorRgba::rgba(255, 232, 138, 190));
+                        wx += 24.0;
+                    }
+                    wy += 28.0;
+                }
+            }
+        }
+        PlaceKind::NightForest => {
+            let stars = [
+                (-350.0, -210.0), (-260.0, -150.0), (-180.0, -225.0), (-90.0, -170.0),
+                (-20.0, -215.0), (50.0, -180.0), (140.0, -220.0), (220.0, -160.0),
+                (310.0, -205.0), (360.0, -135.0), (-310.0, -105.0), (190.0, -110.0),
+            ];
+            for (i, (sx, sy)) in stars.into_iter().enumerate() {
+                let (px, py) = view.to_px(Vec2f::new(sx, sy));
+                let r = if i % 3 == 0 { 2.8 } else { 1.9 } * view.zoom;
+                canvas.fill_circle(px, py, r, ColorRgba::rgb(255, 250, 210));
+            }
+            let (mx, my) = view.to_px(Vec2f::new(260.0, -175.0));
+            canvas.fill_circle(mx, my, 42.0 * view.zoom, ColorRgba::rgba(220, 236, 255, 70));
+            canvas.fill_circle(mx, my, 28.0 * view.zoom, ColorRgba::rgb(245, 242, 210));
+
+            for tx in [-340.0, -240.0, -130.0, -20.0, 90.0, 210.0, 320.0] {
+                let (bx0, by0) = view.to_px(Vec2f::new(tx - 58.0, 183.0));
+                let (bx1, _) = view.to_px(Vec2f::new(tx + 58.0, 183.0));
+                let (topx, topy) = view.to_px(Vec2f::new(tx, -30.0));
+                canvas.fill_polygon(&[(topx, topy), (bx0, by0), (bx1, by0)], scene.hill_color);
+            }
+        }
+        PlaceKind::Classroom => {
+            // Chalkboard
+            let (bx0, by0) = view.to_px(Vec2f::new(-220.0, -130.0));
+            let (bx1, by1) = view.to_px(Vec2f::new(220.0, 45.0));
+            canvas.fill_rect(bx0 - 10.0, by0 - 10.0, bx1 + 10.0, by1 + 10.0, ColorRgba::rgb(132, 86, 48));
+            canvas.fill_rect(bx0, by0, bx1, by1, ColorRgba::rgb(42, 92, 64));
+            // Baseboard
+            let (wx0, wy0) = view.to_px(Vec2f::new(-800.0, 160.0));
+            let (wx1, wy1) = view.to_px(Vec2f::new(800.0, 183.0));
+            canvas.fill_rect(wx0, wy0, wx1, wy1, scene.hill_color);
+        }
+        PlaceKind::Studio => {
+            let (cx, cy) = view.to_px(Vec2f::new(0.0, 40.0));
+            canvas.fill_ellipse(cx, cy, 420.0 * view.zoom, 220.0 * view.zoom, ColorRgba::rgba(255, 255, 255, 90));
+        }
+    }
+
+    canvas.fill_rect(0.0, ground_y, w, h, scene.ground_color);
+    let edge = ColorRgba::rgb(
+        scene.ground_color.r.saturating_sub(22),
+        scene.ground_color.g.saturating_sub(22),
+        scene.ground_color.b.saturating_sub(22),
+    );
+    canvas.fill_rect(0.0, ground_y, w, ground_y + 3.0 * view.zoom, edge);
+}
+
+fn draw_export_cloud(canvas: &mut Canvas, view: &ExportView, pos: Vec2f, s: f32) {
+    let c = ColorRgba::rgba(255, 255, 255, 232);
+    let k = s * view.zoom;
+    let (x, y) = view.to_px(pos);
+    canvas.fill_circle(x, y, 26.0 * k, c);
+    canvas.fill_circle(x - 24.0 * k, y + 8.0 * k, 20.0 * k, c);
+    canvas.fill_circle(x + 24.0 * k, y + 8.0 * k, 22.0 * k, c);
+    canvas.fill_oriented_rounded_rect(x, y + 16.0 * k, 56.0 * k, 22.0 * k, 8.0 * k, 0.0, c);
+}
+
+fn draw_export_prop(canvas: &mut Canvas, prop: &Prop, view: &ExportView) {
+    let (x, y) = view.to_px(prop.position);
+    let s = prop.scale * view.zoom;
+    let outline = ColorRgba::rgb(42, 34, 48);
+
+    match prop.kind {
+        PropKind::Tree => {
+            canvas.fill_oriented_rounded_rect(x, y - 55.0 * s, 26.0 * s, 114.0 * s, 8.0 * s, 0.0, outline);
+            canvas.fill_oriented_rounded_rect(x, y - 55.0 * s, 22.0 * s, 110.0 * s, 6.0 * s, 0.0, ColorRgba::rgb(128, 86, 52));
+            canvas.fill_circle(x, y - 125.0 * s, 52.0 * s, prop.color);
+            canvas.fill_circle(x - 38.0 * s, y - 102.0 * s, 36.0 * s, prop.color);
+            canvas.fill_circle(x + 38.0 * s, y - 102.0 * s, 36.0 * s, prop.color);
+            let hi = ColorRgba::rgba(255, 255, 255, 42);
+            canvas.fill_circle(x - 12.0 * s, y - 140.0 * s, 22.0 * s, hi);
+        }
+        PropKind::Bush => {
+            canvas.fill_circle(x - 28.0 * s, y - 16.0 * s, 22.0 * s, prop.color);
+            canvas.fill_circle(x, y - 24.0 * s, 28.0 * s, prop.color);
+            canvas.fill_circle(x + 28.0 * s, y - 16.0 * s, 22.0 * s, prop.color);
+            canvas.fill_circle(x - 14.0 * s, y - 22.0 * s, 5.0 * s, ColorRgba::rgb(255, 112, 148));
+            canvas.fill_circle(x + 18.0 * s, y - 18.0 * s, 5.0 * s, ColorRgba::rgb(255, 212, 82));
+        }
+        PropKind::House => {
+            canvas.fill_rect(x - 65.0 * s, y - 95.0 * s, x + 65.0 * s, y, ColorRgba::rgb(245, 228, 198));
+            canvas.fill_polygon(
+                &[
+                    (x - 80.0 * s, y - 92.0 * s),
+                    (x, y - 158.0 * s),
+                    (x + 80.0 * s, y - 92.0 * s),
+                ],
+                prop.color,
+            );
+            canvas.fill_rect(x - 16.0 * s, y - 48.0 * s, x + 16.0 * s, y, ColorRgba::rgb(128, 78, 48));
+            canvas.fill_rect(x - 50.0 * s, y - 72.0 * s, x - 24.0 * s, y - 46.0 * s, ColorRgba::rgb(154, 212, 248));
+            canvas.fill_rect(x + 24.0 * s, y - 72.0 * s, x + 50.0 * s, y - 46.0 * s, ColorRgba::rgb(154, 212, 248));
+        }
+        PropKind::Balloon => {
+            canvas.fill_capsule(x, y, x, y - 72.0 * s, 1.4 * s, outline);
+            canvas.fill_ellipse(x, y - 96.0 * s, 22.0 * s, 27.0 * s, prop.color);
+            canvas.fill_circle(x - 7.0 * s, y - 106.0 * s, 6.0 * s, ColorRgba::rgba(255, 255, 255, 110));
+        }
+        PropKind::Bench => {
+            canvas.fill_rect(x - 54.0 * s, y - 28.0 * s, x + 54.0 * s, y - 20.0 * s, prop.color);
+            canvas.fill_rect(x - 54.0 * s, y - 50.0 * s, x + 54.0 * s, y - 40.0 * s, prop.color);
+            canvas.fill_rect(x - 42.0 * s, y - 48.0 * s, x - 36.0 * s, y, outline);
+            canvas.fill_rect(x + 36.0 * s, y - 48.0 * s, x + 42.0 * s, y, outline);
+        }
+        PropKind::LampPost => {
+            canvas.fill_rect(x - 4.0 * s, y - 155.0 * s, x + 4.0 * s, y, ColorRgba::rgb(52, 56, 66));
+            canvas.fill_circle(x, y - 160.0 * s, 24.0 * s, ColorRgba::rgba(255, 232, 140, 80));
+            canvas.fill_circle(x, y - 160.0 * s, 12.0 * s, ColorRgba::rgb(255, 242, 168));
+        }
+    }
+}
+
+fn draw_export_character(canvas: &mut Canvas, ch: &Character, view: &ExportView) {
+    let world = solve_fk(ch);
+    let eff_zoom = view.zoom * ch.scale;
+
+    #[derive(Clone, Copy)]
+    struct DrawItem<'a> {
+        bone_id: u32,
+        att: &'a Attachment,
+        bone_len: f32,
+        wt: WorldTransform,
+    }
+
+    let limb_group = |bone_id: u32, kind: &ShapeKind| -> Option<(u8, i32, u8)> {
+        match (bone_id, kind) {
+            (5, ShapeKind::Capsule { .. }) => Some((0, 0, 0)),
+            (12, ShapeKind::RoundedRect { .. }) => Some((0, 0, 1)),
+            (4, ShapeKind::Capsule { .. }) => Some((0, 0, 2)),
+            (7, ShapeKind::Capsule { .. }) => Some((1, 4, 0)),
+            (18, ShapeKind::RoundedRect { .. }) => Some((1, 4, 1)),
+            (6, ShapeKind::Capsule { .. }) => Some((1, 4, 2)),
+            (8, ShapeKind::Capsule { .. }) => Some((2, 1, 0)),
+            (9, ShapeKind::Capsule { .. }) => Some((2, 1, 1)),
+            (10, ShapeKind::Capsule { .. }) => Some((3, 1, 0)),
+            (11, ShapeKind::Capsule { .. }) => Some((3, 1, 1)),
+            _ => None,
+        }
+    };
+
+    enum Entry<'a> {
+        Single(DrawItem<'a>),
+        LimbGroup(Vec<(u8, DrawItem<'a>)>),
+    }
+
+    let mut groups: [Vec<(u8, DrawItem<'_>)>; 4] = [Vec::new(), Vec::new(), Vec::new(), Vec::new()];
+    let mut group_z = [0_i32, 4, 1, 1];
+    let mut entries: Vec<(i32, u8, Entry<'_>)> = Vec::new();
+
+    for bone in &ch.bones {
+        if let Some(wt) = world.get(&bone.id) {
+            for att in &bone.attachments {
+                let item = DrawItem {
+                    bone_id: bone.id,
+                    att,
+                    bone_len: bone.length,
+                    wt: *wt,
+                };
+                if let Some((gid, gz, prio)) = limb_group(bone.id, &att.kind) {
+                    group_z[gid as usize] = gz;
+                    groups[gid as usize].push((prio, item));
+                } else {
+                    let sub = if matches!(item.bone_id, 9 | 11) { 2 } else { 1 };
+                    entries.push((att.z_order, sub, Entry::Single(item)));
+                }
+            }
+        }
+    }
+
+    for (gid, grp) in groups.into_iter().enumerate() {
+        if !grp.is_empty() {
+            entries.push((group_z[gid], 0, Entry::LimbGroup(grp)));
+        }
+    }
+    entries.sort_by_key(|(z, sub, _)| (*z, *sub));
+
+    for (_, _, entry) in entries {
+        match entry {
+            Entry::Single(item) => {
+                match &item.att.kind {
+                    ShapeKind::Head { radius } => {
+                        draw_export_head(canvas, item.wt, item.att.offset, *radius, item.att.fill, item.att.stroke, ch, view, eff_zoom);
+                    }
+                    _ => {
+                        draw_export_att_outline(canvas, item.att, item.bone_len, item.wt, view, eff_zoom);
+                        draw_export_att_fill(canvas, item.att, item.bone_len, item.wt, view, eff_zoom);
+                    }
+                }
+            }
+            Entry::LimbGroup(mut items) => {
+                items.sort_by_key(|(p, _)| *p);
+                for (_, item) in &items {
+                    draw_export_att_outline(canvas, item.att, item.bone_len, item.wt, view, eff_zoom);
+                }
+                for (_, item) in &items {
+                    draw_export_att_fill(canvas, item.att, item.bone_len, item.wt, view, eff_zoom);
+                }
+            }
+        }
+    }
+}
+
+fn world_rot_with_flip(wt: WorldTransform) -> f32 {
+    if wt.flip_x {
+        std::f32::consts::PI - wt.rotation
+    } else {
+        wt.rotation
+    }
+}
+
+fn draw_export_att_outline(
+    canvas: &mut Canvas,
+    att: &Attachment,
+    bone_len: f32,
+    wt: WorldTransform,
+    view: &ExportView,
+    eff_zoom: f32,
+) {
+    let base_stroke = (2.4 * eff_zoom).max(1.2);
+    match &att.kind {
+        ShapeKind::Capsule { width } => {
+            let (ax, ay) = view.to_px(wt.transform_point(att.offset));
+            let (bx, by) = view.to_px(wt.transform_point(Vec2f::new(att.offset.x + bone_len, att.offset.y)));
+            let r = width * 0.5 * eff_zoom;
+            let border = (base_stroke * (width / 16.0).clamp(0.65, 1.0)).max(1.0);
+            canvas.fill_capsule(ax, ay, bx, by, r + border, att.stroke);
+        }
+        ShapeKind::RoundedRect { width, height, radius } => {
+            let (cx, cy) = view.to_px(wt.transform_point(att.offset));
+            canvas.fill_oriented_rounded_rect(
+                cx,
+                cy,
+                (width + base_stroke * 1.9 / eff_zoom) * eff_zoom,
+                (height + base_stroke * 1.9 / eff_zoom) * eff_zoom,
+                (radius + base_stroke * 0.9 / eff_zoom) * eff_zoom,
+                world_rot_with_flip(wt),
+                att.stroke,
+            );
+        }
+        ShapeKind::Circle { radius } => {
+            let (cx, cy) = view.to_px(wt.transform_point(att.offset));
+            canvas.fill_circle(cx, cy, radius * eff_zoom + base_stroke, att.stroke);
+        }
+        ShapeKind::Head { .. } => {}
+    }
+}
+
+fn draw_export_att_fill(
+    canvas: &mut Canvas,
+    att: &Attachment,
+    bone_len: f32,
+    wt: WorldTransform,
+    view: &ExportView,
+    eff_zoom: f32,
+) {
+    match &att.kind {
+        ShapeKind::Capsule { width } => {
+            let (ax, ay) = view.to_px(wt.transform_point(att.offset));
+            let (bx, by) = view.to_px(wt.transform_point(Vec2f::new(att.offset.x + bone_len, att.offset.y)));
+            canvas.fill_capsule(ax, ay, bx, by, width * 0.5 * eff_zoom, att.fill);
+        }
+        ShapeKind::RoundedRect { width, height, radius } => {
+            let (cx, cy) = view.to_px(wt.transform_point(att.offset));
+            canvas.fill_oriented_rounded_rect(
+                cx,
+                cy,
+                width * eff_zoom,
+                height * eff_zoom,
+                radius * eff_zoom,
+                world_rot_with_flip(wt),
+                att.fill,
+            );
+        }
+        ShapeKind::Circle { radius } => {
+            let (cx, cy) = view.to_px(wt.transform_point(att.offset));
+            canvas.fill_circle(cx, cy, radius * eff_zoom, att.fill);
+        }
+        ShapeKind::Head { .. } => {}
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn draw_export_head(
+    canvas: &mut Canvas,
+    wt: WorldTransform,
+    offset: Vec2f,
+    radius: f32,
+    skin: ColorRgba,
+    stroke_color: ColorRgba,
+    ch: &Character,
+    view: &ExportView,
+    eff_zoom: f32,
+) {
+    let r = radius * eff_zoom;
+    let base_stroke = (2.4 * eff_zoom).max(1.2);
+    let hp = |up: f32, right: f32| view.to_px(wt.transform_point(Vec2f::new(offset.x + up, offset.y + right)));
+
+    // Ponytail behind head
+    if ch.hair_style == HairStyle::Ponytail {
+        let (px, py) = hp(10.0, -radius * 1.15);
+        canvas.fill_circle(px, py, r * 0.42 + base_stroke, stroke_color);
+        canvas.fill_circle(px, py, r * 0.42, ch.hair_color);
+    }
+
+    // Ears
+    let (elx, ely) = hp(-2.0, -radius * 0.96);
+    let (erx, ery) = hp(-2.0, radius * 0.96);
+    canvas.fill_circle(elx, ely, r * 0.22 + base_stroke, stroke_color);
+    canvas.fill_circle(elx, ely, r * 0.22, skin);
+    canvas.fill_circle(erx, ery, r * 0.22 + base_stroke, stroke_color);
+    canvas.fill_circle(erx, ery, r * 0.22, skin);
+
+    // Main head
+    let (cx, cy) = hp(0.0, 0.0);
+    canvas.fill_circle(cx, cy, r + base_stroke, stroke_color);
+    canvas.fill_circle(cx, cy, r, skin);
+
+    // Hair styles (cleanly above eyebrows/eyes)
+    match ch.hair_style {
+        HairStyle::ShortCap | HairStyle::Ponytail => {
+            let pts: Vec<(f32, f32)> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let a = -1.18 + t * 2.36;
+                    let rad = radius * 1.04;
+                    hp(rad * a.cos() + 10.0, rad * a.sin())
+                })
+                .collect();
+            canvas.fill_polygon(&pts, ch.hair_color);
+        }
+        HairStyle::Spiky => {
+            // Solid upper hair dome (stays cleanly above eyes & eyebrows)
+            let dome: Vec<(f32, f32)> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let a = -1.18 + t * 2.36;
+                    let rad = radius * 1.04;
+                    hp(rad * a.cos() + 10.0, rad * a.sin())
+                })
+                .collect();
+            canvas.fill_polygon(&dome, ch.hair_color);
+
+            // Cute smooth spikes on top of the dome
+            let spikes: [(f32, f32, f32); 3] = [
+                (-radius * 0.45, radius * 1.28, -radius * 0.15),
+                (-radius * 0.10, radius * 1.42, radius * 0.22),
+                (radius * 0.22, radius * 1.26, radius * 0.56),
+            ];
+            for (b0, tip_h, b1) in spikes {
+                let mid = (b0 + b1) * 0.5;
+                canvas.fill_polygon(
+                    &[hp(radius * 0.72, b0), hp(tip_h, mid), hp(radius * 0.72, b1)],
+                    ch.hair_color,
+                );
+            }
+        }
+        HairStyle::Curly => {
+            let dome: Vec<(f32, f32)> = (0..=14)
+                .map(|i| {
+                    let t = i as f32 / 14.0;
+                    let a = -1.12 + t * 2.24;
+                    let rad = radius * 0.96;
+                    hp(rad * a.cos() + 12.0, rad * a.sin())
+                })
+                .collect();
+            canvas.fill_polygon(&dome, ch.hair_color);
+            for a in [-0.95_f32, -0.48, 0.0, 0.48, 0.95] {
+                let (px, py) = hp(radius * 0.94 * a.cos() + 8.0, radius * 0.94 * a.sin());
+                canvas.fill_circle(px, py, r * 0.28, ch.hair_color);
+            }
+        }
+        HairStyle::Cap => {
+            let dome: Vec<(f32, f32)> = (0..=16)
+                .map(|i| {
+                    let t = i as f32 / 16.0;
+                    let a = -1.22 + t * 2.44;
+                    let rad = radius * 1.07;
+                    hp(rad * a.cos() + 12.0, rad * a.sin())
+                })
+                .collect();
+            canvas.fill_polygon(&dome, ch.hair_color);
+            let (bx, by) = hp(radius * 0.44, radius * 0.55);
+            canvas.fill_oriented_rounded_rect(
+                bx,
+                by,
+                14.0 * eff_zoom,
+                radius * 1.02 * eff_zoom,
+                6.0 * eff_zoom,
+                world_rot_with_flip(wt),
+                ch.hair_color,
+            );
+        }
+    }
+
+    // Expressive eyebrows
+    let brow_up = radius * 0.40;
+    let eye_spread = radius * 0.34;
+    let brow_thick = (1.6 * eff_zoom).max(0.9);
+    for sign in [-1.0_f32, 1.0] {
+        let (ax, ay) = hp(brow_up + sign * 1.5, sign * eye_spread - 7.5);
+        let (bx, by) = hp(brow_up - sign * 1.5, sign * eye_spread + 7.5);
+        canvas.fill_capsule(ax, ay, bx, by, brow_thick, stroke_color);
+    }
+
+    // Eyes
+    let eye_up = radius * 0.14;
+    if ch.blinking {
+        let (ax, ay) = hp(eye_up, -eye_spread - 8.0);
+        let (bx, by) = hp(eye_up, -eye_spread + 8.0);
+        canvas.fill_capsule(ax, ay, bx, by, (1.5 * eff_zoom).max(0.8), stroke_color);
+        let (cx2, cy2) = hp(eye_up, eye_spread - 8.0);
+        let (dx2, dy2) = hp(eye_up, eye_spread + 8.0);
+        canvas.fill_capsule(cx2, cy2, dx2, dy2, (1.5 * eff_zoom).max(0.8), stroke_color);
+    } else {
+        let ew = r * 0.17;
+        for sign in [-1.0_f32, 1.0] {
+            let (ex, ey) = hp(eye_up, sign * eye_spread);
+            canvas.fill_circle(ex, ey, ew + (1.4 * eff_zoom).max(0.8), stroke_color);
+            canvas.fill_circle(ex, ey, ew, ColorRgba::rgb(255, 255, 255));
+            let (px, py) = hp(eye_up - 1.0, sign * eye_spread + 2.0);
+            canvas.fill_circle(px, py, ew * 0.55, ColorRgba::rgb(36, 30, 42));
+            let (hx, hy) = hp(eye_up + 2.0, sign * eye_spread + 4.0);
+            canvas.fill_circle(hx, hy, ew * 0.22, ColorRgba::rgb(255, 255, 255));
+        }
+    }
+
+    // Blush & nose
+    let blush = ColorRgba::rgba(245, 132, 132, 92);
+    let (blx, bly) = hp(-radius * 0.12, -radius * 0.52);
+    let (brx, bry) = hp(-radius * 0.12, radius * 0.52);
+    canvas.fill_circle(blx, bly, r * 0.14, blush);
+    canvas.fill_circle(brx, bry, r * 0.14, blush);
+    let (nx, ny) = hp(-radius * 0.06, 0.0);
+    canvas.fill_circle(nx, ny, r * 0.075, ColorRgba::rgb(232, 168, 132));
+
+    // Mouth visemes
+    let m_fill = ColorRgba::rgb(168, 52, 62);
+    let m_up = -radius * 0.42;
+    let m_thick = (1.5 * eff_zoom).max(0.9);
+    match ch.mouth_shape {
+        MouthShape::Closed => {
+            let (a, b) = hp(m_up, -12.0);
+            let (c, d) = hp(m_up, 12.0);
+            canvas.fill_capsule(a, b, c, d, m_thick, stroke_color);
+        }
+        MouthShape::Smile => {
+            let segs = 8;
+            for i in 0..segs {
+                let t0 = (i as f32 / segs as f32) * 2.0 - 1.0;
+                let t1 = ((i + 1) as f32 / segs as f32) * 2.0 - 1.0;
+                let (ax, ay) = hp(m_up + t0 * t0 * 7.0 - 3.0, t0 * 14.0);
+                let (bx, by) = hp(m_up + t1 * t1 * 7.0 - 3.0, t1 * 14.0);
+                canvas.fill_capsule(ax, ay, bx, by, m_thick, stroke_color);
+            }
+        }
+        MouthShape::Small => {
+            let (mx, my) = hp(m_up, 0.0);
+            canvas.fill_circle(mx, my, r * 0.11 + m_thick, stroke_color);
+            canvas.fill_circle(mx, my, r * 0.11, m_fill);
+        }
+        MouthShape::Open => {
+            let (mx, my) = hp(m_up, 0.0);
+            let rot = world_rot_with_flip(wt);
+            canvas.fill_oriented_rounded_rect(mx, my, (18.0 + 3.0) * eff_zoom, (22.0 + 3.0) * eff_zoom, 9.0 * eff_zoom, rot, stroke_color);
+            canvas.fill_oriented_rounded_rect(mx, my, 18.0 * eff_zoom, 22.0 * eff_zoom, 8.0 * eff_zoom, rot, m_fill);
+        }
+        MouthShape::Wide => {
+            let (mx, my) = hp(m_up, 0.0);
+            let rot = world_rot_with_flip(wt);
+            canvas.fill_oriented_rounded_rect(mx, my, (11.0 + 3.0) * eff_zoom, (30.0 + 3.0) * eff_zoom, 6.0 * eff_zoom, rot, stroke_color);
+            canvas.fill_oriented_rounded_rect(mx, my, 11.0 * eff_zoom, 30.0 * eff_zoom, 5.0 * eff_zoom, rot, m_fill);
+        }
+        MouthShape::Round => {
+            let (mx, my) = hp(m_up, 0.0);
+            canvas.fill_circle(mx, my, r * 0.17 + m_thick, stroke_color);
+            canvas.fill_circle(mx, my, r * 0.17, m_fill);
+        }
+    }
+}
+
+/// Renders the entire animation clip straight to an `.mp4` video via `ffmpeg` (H.264 `yuv420p`).
+pub fn export_mp4(
+    scene: &Scene,
+    clip: &AnimationClip,
+    output_path: &Path,
+    config: &ExportConfig,
+) -> Result<usize, String> {
+    let w = config.width.max(160) & !1;
+    let h = config.height.max(160) & !1;
+    let fps = config.fps.clamp(1, 60);
+    let total_frames = ((clip.duration.max(0.2) * fps as f32).ceil() as usize).max(1);
+
+    let mut cmd = Command::new("ffmpeg");
+    cmd.args([
+        "-y",
+        "-f",
+        "rawvideo",
+        "-vcodec",
+        "rawvideo",
+        "-pix_fmt",
+        "rgba",
+        "-s",
+        &format!("{w}x{h}"),
+        "-r",
+        &fps.to_string(),
+        "-i",
+        "-",
+    ]);
+
+    let has_audio = clip
+        .audio_path
+        .as_deref()
+        .map(|p| !p.trim().is_empty() && Path::new(p.trim()).exists())
+        .unwrap_or(false);
+
+    if has_audio {
+        if let Some(audio) = clip.audio_path.as_deref() {
+            cmd.args(["-i", audio.trim(), "-c:a", "aac", "-shortest"]);
+        }
+    }
+
+    cmd.args([
+        "-c:v",
+        "libx264",
+        "-pix_fmt",
+        "yuv420p",
+        "-preset",
+        "veryfast",
+        "-crf",
+        "20",
+        "-movflags",
+        "+faststart",
+    ]);
+    cmd.arg(output_path);
+
+    let mut child = cmd
+        .stdin(Stdio::piped())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("Failed to start ffmpeg: {e}"))?;
+
+    let mut stdin = child
+        .stdin
+        .take()
+        .ok_or_else(|| "Could not open ffmpeg stdin".to_string())?;
+
+    let mut frame_scene = scene.clone();
+    for frame_idx in 0..total_frames {
+        let t = frame_idx as f32 / fps as f32;
+        if let Some(ch) = frame_scene.characters.first_mut() {
+            clip.sample_into(t, ch);
+        }
+        let rgba = render_frame_rgba(&frame_scene, w, h);
+        stdin
+            .write_all(&rgba)
+            .map_err(|e| format!("Failed writing frame {frame_idx} to ffmpeg: {e}"))?;
+    }
+
+    drop(stdin);
+    let out = child
+        .wait_with_output()
+        .map_err(|e| format!("Failed waiting for ffmpeg: {e}"))?;
+
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return Err(format!("ffmpeg failed: {}", err.lines().last().unwrap_or("unknown error")));
+    }
+
+    Ok(total_frames)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::demo_scene;
+
+    #[test]
+    fn headless_renderer_produces_non_blank_frame() {
+        let scene = demo_scene();
+        let buf = render_frame_rgba(&scene, 320, 180);
+        assert_eq!(buf.len(), 320 * 180 * 4);
+        // Ensure multiple distinct colors exist (sky + ground + character).
+        let unique_samples: std::collections::HashSet<(u8, u8, u8)> = buf
+            .chunks_exact(4 * 37)
+            .map(|c| (c[0], c[1], c[2]))
+            .collect();
+        assert!(unique_samples.len() > 8, "Rendered frame looks too flat/blank");
+    }
+}
