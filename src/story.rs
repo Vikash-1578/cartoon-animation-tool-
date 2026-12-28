@@ -73,6 +73,21 @@ pub fn export_story_mp4(
     let h = config.height.max(160) & !1;
     let fps = config.fps.clamp(1, 60);
 
+    // Subtle Hindi/English subtitle overlay via system Devanagari font if available!
+    let mut vf_parts: Vec<String> = Vec::new();
+    if Path::new(r"C:\Windows\Fonts\mangal.ttf").exists() {
+        let escaped_title = story.title.replace('\'', "");
+        let subtitle = if story.title.to_lowercase().contains("jungle dhaba") {
+            "आइए आइए! जंगल ढाबा का गरम खाना!"
+        } else {
+            escaped_title.as_str()
+        };
+        vf_parts.push(format!(
+            "drawtext=fontfile='C\\:/Windows/Fonts/mangal.ttf':text='{subtitle}':fontcolor=white:fontsize={}:borderw=3:bordercolor=black@0.75:box=1:boxcolor=black@0.38:boxborderw=10:x=(w-text_w)/2:y=h-th-24",
+            (h / 24).max(18)
+        ));
+    }
+
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
         "-y",
@@ -88,6 +103,11 @@ pub fn export_story_mp4(
         &fps.to_string(),
         "-i",
         "-",
+    ]);
+    if !vf_parts.is_empty() {
+        cmd.args(["-vf", &vf_parts.join(",")]);
+    }
+    cmd.args([
         "-c:v",
         "libx264",
         "-pix_fmt",
@@ -237,25 +257,42 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
         camera: Camera2D::default(),
     };
 
-    // Characters: Ramesh (shopkeeper) talking, Sita (surprised villager), Dada ji (watching warmly)
+    // Characters with relaxed natural poses (NOT stiff A-poses!)
     let mut ramesh = preset_ramesh(1, Vec2f::new(-55.0, 46.0));
-    ramesh.scale = 1.0;
+    ramesh.scale = 1.02;
+    ramesh.bone_mut(4).unwrap().set_rotation_clamped(-2.72);
+    ramesh.bone_mut(5).unwrap().set_rotation_clamped(0.55);
+    ramesh.bone_mut(6).unwrap().set_rotation_clamped(1.88);
+    ramesh.bone_mut(7).unwrap().set_rotation_clamped(-1.15);
 
-    let mut sita = preset_sita(2, Vec2f::new(155.0, 52.0));
+    let mut sita = preset_sita(2, Vec2f::new(150.0, 52.0));
     sita.flip_x = true;
-    sita.scale = 0.92;
+    sita.scale = 0.94;
     sita.expression = Expression::Surprised;
+    sita.bone_mut(4).unwrap().set_rotation_clamped(-2.75);
+    sita.bone_mut(5).unwrap().set_rotation_clamped(0.65);
+    sita.bone_mut(6).unwrap().set_rotation_clamped(1.75);
+    sita.bone_mut(7).unwrap().set_rotation_clamped(-1.68);
 
     let mut dada = preset_dada(3, Vec2f::new(315.0, 56.0));
     dada.flip_x = true;
-    dada.scale = 0.88;
+    dada.scale = 0.90;
     dada.expression = Expression::Happy;
+    dada.bone_mut(4).unwrap().set_rotation_clamped(-2.78);
+    dada.bone_mut(5).unwrap().set_rotation_clamped(0.45);
+    dada.bone_mut(6).unwrap().set_rotation_clamped(2.68);
+    dada.bone_mut(7).unwrap().set_rotation_clamped(-0.62);
 
     base_scene.characters = vec![ramesh.clone(), sita.clone(), dada.clone()];
 
     // Shot 1: Wide establishing view with rising steam, flickering fire, talking shopkeeper & surprised reaction!
     let mut ramesh_clip1 = demo_talk_clip(&ramesh);
     ramesh_clip1.duration = 2.8;
+    // Keep left arm gently bent during talk
+    for kf in &mut ramesh_clip1.keyframes {
+        kf.bone_rotations.insert(4, -2.72);
+        kf.bone_rotations.insert(5, 0.55);
+    }
     ramesh_clip1.mouth_events = generate_text_lipsync(
         "Aaiye aaiye! Jungle Dhaba ka garam khana!",
         0.1,
@@ -264,19 +301,28 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
 
     let mut sita_clip1 = AnimationClip::new("Sita React", 2.8);
     let mut sita_p1 = sita.clone();
-    sita_p1.bone_mut(6).unwrap().set_rotation_clamped(1.65);
-    sita_p1.bone_mut(7).unwrap().set_rotation_clamped(-1.75); // Hand near mouth (shocked!)
     sita_p1.mouth_shape = MouthShape::Round;
     let mut sita_p2 = sita_p1.clone();
-    sita_p2.bone_mut(3).unwrap().set_rotation_clamped(0.08);
+    sita_p2.bone_mut(3).unwrap().set_rotation_clamped(0.06);
+    sita_p2.root_position.y = sita.rest_root_position.y - 3.0; // subtle breathing!
     sita_p2.blinking = true;
     sita_clip1.upsert_keyframe(Keyframe::capture(&sita_p1, 0.0, Easing::Smooth));
-    sita_clip1.upsert_keyframe(Keyframe::capture(&sita_p2, 1.3, Easing::Smooth));
+    sita_clip1.upsert_keyframe(Keyframe::capture(&sita_p2, 1.35, Easing::Smooth));
     sita_clip1.upsert_keyframe(Keyframe::capture(&sita_p1, 2.8, Easing::Smooth));
+
+    // Gentle breathing + nod for Dada ji
+    let mut dada_clip1 = AnimationClip::new("Dada Idle", 2.8);
+    let mut dada_p2 = dada.clone();
+    dada_p2.root_position.y = dada.rest_root_position.y - 2.5;
+    dada_p2.bone_mut(3).unwrap().set_rotation_clamped(0.07);
+    dada_clip1.upsert_keyframe(Keyframe::capture(&dada, 0.0, Easing::Smooth));
+    dada_clip1.upsert_keyframe(Keyframe::capture(&dada_p2, 1.4, Easing::Smooth));
+    dada_clip1.upsert_keyframe(Keyframe::capture(&dada, 2.8, Easing::Smooth));
 
     let mut shot1_clips = BTreeMap::new();
     shot1_clips.insert(1, ramesh_clip1);
     shot1_clips.insert(2, sita_clip1);
+    shot1_clips.insert(3, dada_clip1);
 
     let shot1 = StoryShot {
         name: "Establishing Jungle Dhaba".into(),
@@ -298,8 +344,14 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
     // Shot 2: Reaction close-up on Ramesh & Sita smiling happily
     let mut scene2 = base_scene;
     scene2.characters[1].expression = Expression::Happy;
+    scene2.characters[1].bone_mut(6).unwrap().set_rotation_clamped(2.45);
+    scene2.characters[1].bone_mut(7).unwrap().set_rotation_clamped(-0.55);
     let mut ramesh_clip2 = demo_talk_clip(&ramesh);
     ramesh_clip2.duration = 2.2;
+    for kf in &mut ramesh_clip2.keyframes {
+        kf.bone_rotations.insert(4, -2.72);
+        kf.bone_rotations.insert(5, 0.55);
+    }
     ramesh_clip2.mouth_events = generate_text_lipsync("Swad aisa ki yaad rahe!", 0.1, 1.9);
     let mut shot2_clips = BTreeMap::new();
     shot2_clips.insert(1, ramesh_clip2);

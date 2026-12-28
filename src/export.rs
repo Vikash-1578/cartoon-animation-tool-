@@ -424,6 +424,22 @@ pub fn render_frame_rgba_at(scene: &Scene, width: u32, height: u32, time_sec: f3
         }
     }
 
+    // Main layered foreground jungle canopy in top corners for cinematic frame depth!
+    if scene.place == PlaceKind::JungleVillage {
+        let leaf_dark = ColorRgba::rgb(34, 92, 42);
+        let leaf_mid = ColorRgba::rgb(52, 128, 52);
+        let leaf_hi = ColorRgba::rgb(96, 174, 68);
+        for (fx, fy, fr) in [
+            (-420.0, -235.0, 88.0), (-340.0, -255.0, 74.0), (-445.0, -165.0, 62.0),
+            (420.0, -235.0, 88.0), (340.0, -255.0, 74.0), (445.0, -165.0, 62.0),
+        ] {
+            let (lx, ly) = view.to_px(Vec2f::new(fx, fy));
+            canvas.fill_circle(lx, ly, fr * view.zoom, leaf_dark);
+            canvas.fill_circle(lx + if fx < 0.0 { 10.0 } else { -10.0 } * view.zoom, ly + 8.0 * view.zoom, fr * 0.68 * view.zoom, leaf_mid);
+            canvas.fill_circle(lx + if fx < 0.0 { 18.0 } else { -18.0 } * view.zoom, ly + 14.0 * view.zoom, fr * 0.34 * view.zoom, leaf_hi);
+        }
+    }
+
     canvas.pixels
 }
 
@@ -448,42 +464,86 @@ fn draw_export_background(canvas: &mut Canvas, scene: &Scene, view: &ExportView,
             canvas.fill_circle(h2x, h2y, 260.0 * view.zoom, scene.hill_color);
         }
         PlaceKind::JungleVillage => {
+            // Soft warm glowing sun halo behind horizon clouds
+            let (sun_x, sun_y) = view.to_px(Vec2f::new(-180.0, -145.0));
+            canvas.fill_circle(sun_x, sun_y, 95.0 * view.zoom, ColorRgba::rgba(255, 244, 178, 42));
+            canvas.fill_circle(sun_x, sun_y, 48.0 * view.zoom, ColorRgba::rgba(255, 248, 200, 125));
+
             // Soft drifting clouds
             let drift = (time_sec * 6.0).sin() * 14.0;
             draw_export_cloud(canvas, view, Vec2f::new(-120.0 + drift, -175.0), 0.92);
-            draw_export_cloud(canvas, view, Vec2f::new(190.0 - drift * 0.6, -155.0), 0.74);
+            draw_export_cloud(canvas, view, Vec2f::new(190.0 - drift * 0.6, -155.0), 0.78);
+            draw_export_cloud(canvas, view, Vec2f::new(-330.0 + drift * 0.4, -135.0), 0.62);
 
-            // Hazy distant forest silhouette (atmospheric depth like Hindi Kahaniya!)
-            let far_col = ColorRgba::rgba(104, 166, 128, 175);
+            // Layer 1: Far misty jungle forest silhouette
+            let far_col = ColorRgba::rgba(116, 178, 144, 170);
             for (fx, fy, fr) in [
-                (-380.0, 105.0, 95.0),
-                (-265.0, 90.0, 108.0),
-                (-145.0, 110.0, 88.0),
-                (-30.0, 95.0, 102.0),
-                (90.0, 112.0, 90.0),
-                (210.0, 92.0, 106.0),
-                (340.0, 108.0, 96.0),
+                (-410.0, 112.0, 96.0),
+                (-305.0, 88.0, 108.0),
+                (-195.0, 108.0, 92.0),
+                (-85.0, 92.0, 106.0),
+                (35.0, 108.0, 94.0),
+                (145.0, 90.0, 110.0),
+                (260.0, 104.0, 96.0),
+                (370.0, 92.0, 108.0),
             ] {
                 let (cx, cy) = view.to_px(Vec2f::new(fx, fy));
                 canvas.fill_circle(cx, cy, fr * view.zoom, far_col);
             }
 
-            // Midground lush jungle hill
-            let (h1x, h1y) = view.to_px(Vec2f::new(-220.0, 390.0));
+            // Layer 2: Midground lush jungle canopy with sunlit upper crests
+            let mid_dark = ColorRgba::rgb(52, 118, 62);
+            let mid_lit = ColorRgba::rgb(82, 156, 74);
+            for (tx, ty, tr) in [
+                (-370.0, 130.0, 92.0),
+                (-235.0, 148.0, 74.0),
+                (-90.0, 145.0, 78.0),
+                (65.0, 140.0, 86.0),
+                (200.0, 145.0, 80.0),
+                (345.0, 128.0, 96.0),
+            ] {
+                let (cx, cy) = view.to_px(Vec2f::new(tx, ty));
+                canvas.fill_circle(cx, cy, tr * view.zoom, mid_dark);
+                canvas.fill_circle(cx - 8.0 * view.zoom, cy - 16.0 * view.zoom, tr * 0.72 * view.zoom, mid_lit);
+            }
+
+            // Midground rolling village hills
+            let (h1x, h1y) = view.to_px(Vec2f::new(-220.0, 410.0));
             canvas.fill_circle(h1x, h1y, 290.0 * view.zoom, scene.hill_color);
-            let (h2x, h2y) = view.to_px(Vec2f::new(260.0, 410.0));
+            let (h2x, h2y) = view.to_px(Vec2f::new(260.0, 425.0));
             canvas.fill_circle(h2x, h2y, 280.0 * view.zoom, scene.hill_color);
 
-            // Golden diagonal sunlight rays
-            for (ox, spread) in [(-280.0_f32, 70.0), (-90.0, 58.0), (140.0, 66.0)] {
+            // Golden diagonal sunlight rays (god-rays)
+            for (ox, spread) in [(-310.0_f32, 72.0), (-110.0, 62.0), (120.0, 70.0)] {
                 let (x0, y0) = view.to_px(Vec2f::new(ox, -280.0));
                 let (x1, y1) = view.to_px(Vec2f::new(ox + spread, -280.0));
-                let (x2, y2) = view.to_px(Vec2f::new(ox + spread + 170.0, 210.0));
-                let (x3, y3) = view.to_px(Vec2f::new(ox + 120.0, 210.0));
-                canvas.fill_polygon(&[(x0, y0), (x1, y1), (x2, y2), (x3, y3)], ColorRgba::rgba(255, 248, 198, 28));
+                let (x2, y2) = view.to_px(Vec2f::new(ox + spread + 185.0, 210.0));
+                let (x3, y3) = view.to_px(Vec2f::new(ox + 125.0, 210.0));
+                canvas.fill_polygon(&[(x0, y0), (x1, y1), (x2, y2), (x3, y3)], ColorRgba::rgba(255, 248, 198, 26));
             }
-            // Grass border strip along dirt path
-            canvas.fill_rect(0.0, ground_y - 10.0 * view.zoom, w, ground_y + 2.0 * view.zoom, ColorRgba::rgb(86, 158, 66));
+
+            // Floating sunlit dust motes
+            for i in 0..10 {
+                let mx = -320.0 + (i as f32 * 73.0) + (time_sec * 1.1 + i as f32).sin() * 14.0;
+                let my = -90.0 + ((i * 53) % 210) as f32 - ((time_sec * 8.0 + i as f32 * 11.0) % 24.0);
+                let (px, py) = view.to_px(Vec2f::new(mx, my));
+                canvas.fill_circle(px, py, (2.2 + (i % 2) as f32 * 1.2) * view.zoom, ColorRgba::rgba(255, 250, 210, 120));
+            }
+
+            // Grass border strip + lush grass tufts along dirt path
+            canvas.fill_rect(0.0, ground_y - 12.0 * view.zoom, w, ground_y + 2.0 * view.zoom, ColorRgba::rgb(78, 148, 58));
+            canvas.fill_rect(0.0, ground_y - 12.0 * view.zoom, w, ground_y - 7.0 * view.zoom, ColorRgba::rgb(112, 184, 72));
+            for gx in (-420..440).step_by(38) {
+                let (tx, ty) = view.to_px(Vec2f::new(gx as f32, 180.0));
+                canvas.fill_polygon(
+                    &[
+                        (tx - 6.0 * view.zoom, ty),
+                        (tx, ty - 14.0 * view.zoom),
+                        (tx + 5.0 * view.zoom, ty),
+                    ],
+                    ColorRgba::rgb(92, 168, 62),
+                );
+            }
         }
         PlaceKind::SunsetCity => {
             let (sx, sy) = view.to_px(Vec2f::new(0.0, 120.0));
@@ -558,11 +618,24 @@ fn draw_export_background(canvas: &mut Canvas, scene: &Scene, view: &ExportView,
 
     canvas.fill_rect(0.0, ground_y, w, h, scene.ground_color);
     let edge = ColorRgba::rgb(
-        scene.ground_color.r.saturating_sub(22),
-        scene.ground_color.g.saturating_sub(22),
-        scene.ground_color.b.saturating_sub(22),
+        scene.ground_color.r.saturating_sub(24),
+        scene.ground_color.g.saturating_sub(24),
+        scene.ground_color.b.saturating_sub(24),
     );
     canvas.fill_rect(0.0, ground_y, w, ground_y + 3.0 * view.zoom, edge);
+
+    // Rich ground texture pebbles & lower shading on JungleVillage path
+    if scene.place == PlaceKind::JungleVillage {
+        canvas.fill_rect(0.0, ground_y + 26.0 * view.zoom, w, h, darken(scene.ground_color, 0.14));
+        let peb = darken(scene.ground_color, 0.22);
+        for (px, py, rx) in [
+            (-360.0, 200.0, 10.0), (-210.0, 212.0, 7.0), (-60.0, 204.0, 9.0),
+            (85.0, 214.0, 8.0), (225.0, 202.0, 11.0), (355.0, 216.0, 7.0),
+        ] {
+            let (sx, sy) = view.to_px(Vec2f::new(px, py));
+            canvas.fill_ellipse(sx, sy, rx * view.zoom, (rx * 0.42) * view.zoom, peb);
+        }
+    }
 }
 
 fn draw_export_cloud(canvas: &mut Canvas, view: &ExportView, pos: Vec2f, s: f32) {
@@ -593,13 +666,22 @@ fn draw_export_prop(canvas: &mut Canvas, prop: &Prop, view: &ExportView, time_se
 
     match prop.kind {
         PropKind::Tree => {
-            canvas.fill_oriented_rounded_rect(x, y - 55.0 * s, 26.0 * s, 114.0 * s, 8.0 * s, 0.0, outline);
-            canvas.fill_oriented_rounded_rect(x, y - 55.0 * s, 22.0 * s, 110.0 * s, 6.0 * s, 0.0, ColorRgba::rgb(128, 86, 52));
-            canvas.fill_circle(x, y - 125.0 * s, 52.0 * s, prop.color);
-            canvas.fill_circle(x - 38.0 * s, y - 102.0 * s, 36.0 * s, prop.color);
-            canvas.fill_circle(x + 38.0 * s, y - 102.0 * s, 36.0 * s, prop.color);
-            let hi = ColorRgba::rgba(255, 255, 255, 42);
-            canvas.fill_circle(x - 12.0 * s, y - 140.0 * s, 22.0 * s, hi);
+            // Curved tapered trunk with bark shading & exposed roots
+            canvas.fill_tapered_capsule(x, y - 4.0 * s, 18.0 * s, x, y - 108.0 * s, 11.0 * s, outline);
+            canvas.fill_tapered_capsule(x, y - 4.0 * s, 15.5 * s, x, y - 108.0 * s, 8.8 * s, ColorRgba::rgb(122, 80, 48));
+            canvas.fill_tapered_capsule(x - 4.0 * s, y - 8.0 * s, 6.0 * s, x - 3.0 * s, y - 100.0 * s, 3.0 * s, ColorRgba::rgb(154, 108, 66));
+            // Multi-tone lush leafy canopy
+            let leaf_dark = darken(prop.color, 0.24);
+            let leaf_hi = lighten(prop.color, 0.24);
+            for (dx, dy, r) in [(-42.0, -98.0, 38.0), (42.0, -98.0, 38.0), (0.0, -110.0, 48.0), (-22.0, -138.0, 42.0), (24.0, -136.0, 40.0)] {
+                canvas.fill_circle(x + dx * s, y + dy * s, r * s, leaf_dark);
+            }
+            for (dx, dy, r) in [(-38.0, -104.0, 32.0), (38.0, -104.0, 32.0), (0.0, -118.0, 44.0), (-20.0, -142.0, 36.0), (22.0, -140.0, 34.0)] {
+                canvas.fill_circle(x + dx * s, y + dy * s, r * s, prop.color);
+            }
+            for (dx, dy, r) in [(-24.0, -152.0, 20.0), (6.0, -146.0, 22.0), (28.0, -142.0, 14.0)] {
+                canvas.fill_circle(x + dx * s, y + dy * s, r * s, leaf_hi);
+            }
         }
         PropKind::Bush => {
             canvas.fill_circle(x - 28.0 * s, y - 16.0 * s, 22.0 * s, prop.color);
@@ -623,69 +705,77 @@ fn draw_export_prop(canvas: &mut Canvas, prop: &Prop, view: &ExportView, time_se
             canvas.fill_rect(x + 24.0 * s, y - 72.0 * s, x + 50.0 * s, y - 46.0 * s, ColorRgba::rgb(154, 212, 248));
         }
         PropKind::Hut => {
-            // Mud/bamboo Indian village hut with golden thatched roof
-            canvas.fill_oriented_rounded_rect(x, y - 52.0 * s, 128.0 * s, 106.0 * s, 6.0 * s, 0.0, outline);
-            canvas.fill_oriented_rounded_rect(x, y - 52.0 * s, 124.0 * s, 102.0 * s, 5.0 * s, 0.0, ColorRgba::rgb(206, 174, 124));
-            // Vertical bamboo slat lines
-            for bx in [-46.0, -24.0, 24.0, 46.0] {
-                canvas.fill_rect(x + bx * s - 1.0, y - 102.0 * s, x + bx * s + 1.0, y, ColorRgba::rgba(146, 112, 68, 120));
+            // Mud/bamboo Indian village hut with warm interior lamp glow & straw roof ridges
+            canvas.fill_oriented_rounded_rect(x, y - 52.0 * s, 132.0 * s, 106.0 * s, 6.0 * s, 0.0, outline);
+            canvas.fill_oriented_rounded_rect(x, y - 52.0 * s, 128.0 * s, 102.0 * s, 5.0 * s, 0.0, ColorRgba::rgb(212, 178, 126));
+            canvas.fill_rect(x - 62.0 * s, y - 102.0 * s, x + 62.0 * s, y - 82.0 * s, ColorRgba::rgba(112, 78, 42, 70));
+            for bx in [-48.0, -28.0, 28.0, 48.0] {
+                canvas.fill_rect(x + bx * s - 1.2, y - 102.0 * s, x + bx * s + 1.2, y, ColorRgba::rgba(146, 112, 68, 130));
             }
-            // Dark arched doorway
-            canvas.fill_oriented_rounded_rect(x, y - 32.0 * s, 36.0 * s, 64.0 * s, 12.0 * s, 0.0, ColorRgba::rgb(78, 52, 34));
-            // Thatched roof
+            // Dark arched doorway with warm interior glow
+            canvas.fill_oriented_rounded_rect(x, y - 34.0 * s, 40.0 * s, 68.0 * s, 14.0 * s, 0.0, ColorRgba::rgb(68, 42, 26));
+            canvas.fill_circle(x, y - 42.0 * s, 18.0 * s, ColorRgba::rgba(255, 198, 92, 68));
+            // Thatched straw roof with ridge striations
             let roof_col = prop.color;
             canvas.fill_polygon(
-                &[
-                    (x - 86.0 * s, y - 92.0 * s),
-                    (x, y - 168.0 * s),
-                    (x + 86.0 * s, y - 92.0 * s),
-                ],
+                &[(x - 92.0 * s, y - 92.0 * s), (x, y - 174.0 * s), (x + 92.0 * s, y - 92.0 * s)],
                 outline,
             );
             canvas.fill_polygon(
-                &[
-                    (x - 82.0 * s, y - 94.0 * s),
-                    (x, y - 164.0 * s),
-                    (x + 82.0 * s, y - 94.0 * s),
-                ],
+                &[(x - 88.0 * s, y - 94.0 * s), (x, y - 170.0 * s), (x + 88.0 * s, y - 94.0 * s)],
                 roof_col,
             );
+            for i in -4..=4 {
+                let fx = x + i as f32 * 18.0 * s;
+                canvas.fill_capsule(x, y - 166.0 * s, fx, y - 96.0 * s, 1.5 * s, darken(roof_col, 0.18));
+            }
             canvas.fill_polygon(
-                &[
-                    (x - 62.0 * s, y - 110.0 * s),
-                    (x, y - 164.0 * s),
-                    (x + 28.0 * s, y - 122.0 * s),
-                ],
-                ColorRgba::rgba(255, 242, 180, 52),
+                &[(x - 66.0 * s, y - 110.0 * s), (x, y - 170.0 * s), (x + 28.0 * s, y - 124.0 * s)],
+                ColorRgba::rgba(255, 242, 180, 48),
             );
         }
         PropKind::Chulha => {
-            // Village mud stove + animated flickering fire + clay cooking pot + steam!
-            canvas.fill_oriented_rounded_rect(x, y - 28.0 * s, 116.0 * s, 56.0 * s, 8.0 * s, 0.0, outline);
-            canvas.fill_oriented_rounded_rect(x, y - 28.0 * s, 112.0 * s, 52.0 * s, 7.0 * s, 0.0, prop.color);
-            // Hearth opening
-            canvas.fill_oriented_rounded_rect(x, y - 16.0 * s, 46.0 * s, 30.0 * s, 10.0 * s, 0.0, ColorRgba::rgb(52, 32, 24));
-            // Flickering fire glow & tongues
-            let flick = (time_sec * 14.0).sin() * 4.0 * s;
-            canvas.fill_circle(x, y - 16.0 * s, 28.0 * s + flick * 0.4, ColorRgba::rgba(255, 160, 42, 70));
+            // Warm firelight bounce glow on dirt ground!
+            let flick = (time_sec * 14.0).sin() * 4.5 * s;
+            canvas.fill_ellipse(x, y + 6.0 * s, 82.0 * s + flick, 18.0 * s, ColorRgba::rgba(255, 152, 42, 65));
+            // Mud stove body with rim bevel
+            canvas.fill_oriented_rounded_rect(x, y - 28.0 * s, 124.0 * s, 58.0 * s, 9.0 * s, 0.0, outline);
+            canvas.fill_oriented_rounded_rect(x, y - 28.0 * s, 118.0 * s, 52.0 * s, 8.0 * s, 0.0, prop.color);
+            canvas.fill_oriented_rounded_rect(x, y - 48.0 * s, 120.0 * s, 10.0 * s, 4.0 * s, 0.0, lighten(prop.color, 0.14));
+            // Dark arched hearth
+            canvas.fill_oriented_rounded_rect(x, y - 16.0 * s, 52.0 * s, 34.0 * s, 12.0 * s, 0.0, ColorRgba::rgb(42, 24, 18));
+            // Crossed firewood logs
+            canvas.fill_capsule(x - 22.0 * s, y - 3.0 * s, x + 22.0 * s, y - 9.0 * s, 4.2 * s, ColorRgba::rgb(96, 54, 30));
+            canvas.fill_capsule(x - 20.0 * s, y - 10.0 * s, x + 20.0 * s, y - 2.0 * s, 3.8 * s, ColorRgba::rgb(78, 42, 24));
+            // 3-layer flickering flame tongues
+            canvas.fill_circle(x, y - 18.0 * s, 34.0 * s + flick * 0.5, ColorRgba::rgba(255, 150, 34, 82));
             canvas.fill_polygon(
                 &[
-                    (x - 16.0 * s, y - 2.0 * s),
-                    (x - 6.0 * s, y - 26.0 * s - flick),
-                    (x + 4.0 * s, y - 14.0 * s),
-                    (x + 12.0 * s, y - 28.0 * s + flick * 0.5),
-                    (x + 18.0 * s, y - 2.0 * s),
+                    (x - 18.0 * s, y - 4.0 * s),
+                    (x - 8.0 * s, y - 32.0 * s - flick),
+                    (x + 2.0 * s, y - 16.0 * s),
+                    (x + 12.0 * s, y - 34.0 * s + flick * 0.6),
+                    (x + 19.0 * s, y - 4.0 * s),
                 ],
-                ColorRgba::rgb(255, 126, 28),
+                ColorRgba::rgb(255, 102, 22),
             );
-            canvas.fill_circle(x + flick * 0.15, y - 10.0 * s, 8.5 * s, ColorRgba::rgb(255, 232, 92));
-            // Clay handi sitting on top
-            let pot_col = ColorRgba::rgb(172, 86, 46);
-            canvas.fill_ellipse(x, y - 68.0 * s, 36.0 * s + 2.0 * s, 24.0 * s + 2.0 * s, outline);
-            canvas.fill_ellipse(x, y - 68.0 * s, 36.0 * s, 24.0 * s, pot_col);
-            canvas.fill_oriented_rounded_rect(x, y - 88.0 * s, 42.0 * s, 10.0 * s, 4.0 * s, 0.0, darken(pot_col, 0.15));
-            // Rising animated steam!
-            draw_export_steam(canvas, x, y - 96.0 * s, s * 1.1, time_sec);
+            canvas.fill_polygon(
+                &[
+                    (x - 10.0 * s, y - 4.0 * s),
+                    (x, y - 25.0 * s + flick * 0.4),
+                    (x + 10.0 * s, y - 4.0 * s),
+                ],
+                ColorRgba::rgb(255, 188, 36),
+            );
+            canvas.fill_circle(x + flick * 0.12, y - 10.0 * s, 7.5 * s, ColorRgba::rgb(255, 248, 178));
+            // Terracotta handi with rim & specular shine
+            let pot_col = ColorRgba::rgb(178, 86, 44);
+            canvas.fill_ellipse(x, y - 70.0 * s, 39.0 * s + 2.0 * s, 26.0 * s + 2.0 * s, outline);
+            canvas.fill_ellipse(x, y - 70.0 * s, 39.0 * s, 26.0 * s, darken(pot_col, 0.22));
+            canvas.fill_ellipse(x - 3.0 * s, y - 73.0 * s, 34.0 * s, 22.0 * s, pot_col);
+            canvas.fill_ellipse(x - 12.0 * s, y - 80.0 * s, 12.0 * s, 6.0 * s, ColorRgba::rgba(255, 214, 178, 72));
+            canvas.fill_oriented_rounded_rect(x, y - 92.0 * s, 46.0 * s, 10.0 * s, 4.0 * s, 0.0, darken(pot_col, 0.18));
+            draw_export_steam(canvas, x, y - 102.0 * s, s * 1.15, time_sec);
         }
         PropKind::ClayPot => {
             canvas.fill_ellipse(x, y - 24.0 * s, 34.0 * s + 2.0 * s, 24.0 * s + 2.0 * s, outline);
@@ -933,23 +1023,44 @@ fn draw_export_smooth_torso(
     match outfit {
         OutfitKind::Casual => {}
         OutfitKind::KurtaDhoti => {
-            // Flowing kurta hem below waist + center button placket
-            let (hx, hy) = view.to_px(wt.transform_point(Vec2f::new(6.0, 0.0)));
-            canvas.fill_oriented_rounded_rect(hx, hy, 22.0 * eff_zoom + base_stroke * 1.4, 72.0 * eff_zoom + base_stroke * 1.4, 9.0 * eff_zoom, world_rot_with_flip(wt), ink);
-            canvas.fill_oriented_rounded_rect(hx, hy, 20.0 * eff_zoom, 70.0 * eff_zoom, 8.0 * eff_zoom, world_rot_with_flip(wt), fill);
-            let (p0x, p0y) = view.to_px(wt.transform_point(Vec2f::new(90.0, 0.0)));
-            let (p1x, p1y) = view.to_px(wt.transform_point(Vec2f::new(56.0, 0.0)));
-            canvas.fill_capsule(p0x, p0y, p1x, p1y, 2.2 * eff_zoom, lighten(fill, 0.35));
+            // Flowing flared kurta hem + vertical cloth folds + gold buttons!
+            let (hx, hy) = view.to_px(wt.transform_point(Vec2f::new(4.0, 0.0)));
+            canvas.fill_oriented_rounded_rect(hx, hy, 28.0 * eff_zoom + base_stroke * 1.4, 76.0 * eff_zoom + base_stroke * 1.4, 10.0 * eff_zoom, world_rot_with_flip(wt), ink);
+            canvas.fill_oriented_rounded_rect(hx, hy, 26.0 * eff_zoom, 74.0 * eff_zoom, 9.0 * eff_zoom, world_rot_with_flip(wt), fill);
+            // Subtle fabric fold shadows
+            for fy in [-18.0_f32, 18.0] {
+                let (fa, fb) = view.to_px(wt.transform_point(Vec2f::new(50.0, fy)));
+                let (fc, fd) = view.to_px(wt.transform_point(Vec2f::new(-4.0, fy * 1.15)));
+                canvas.fill_capsule(fa, fb, fc, fd, 1.8 * eff_zoom, darken(fill, 0.16));
+            }
+            // Placket + 3 gold buttons
+            let (p0x, p0y) = view.to_px(wt.transform_point(Vec2f::new(92.0, 0.0)));
+            let (p1x, p1y) = view.to_px(wt.transform_point(Vec2f::new(48.0, 0.0)));
+            canvas.fill_capsule(p0x, p0y, p1x, p1y, 3.2 * eff_zoom, lighten(fill, 0.25));
+            for bx in [80.0_f32, 68.0, 56.0] {
+                let (bpx, bpy) = view.to_px(wt.transform_point(Vec2f::new(bx, 0.0)));
+                canvas.fill_circle(bpx, bpy, 2.3 * eff_zoom, ColorRgba::rgb(248, 214, 96));
+            }
         }
         OutfitKind::Saree => {
-            // Flowing saree skirt edge + diagonal golden-bordered pallu drape!
-            let (sx, sy) = view.to_px(wt.transform_point(Vec2f::new(6.0, 0.0)));
-            canvas.fill_oriented_rounded_rect(sx, sy, 22.0 * eff_zoom + base_stroke * 1.4, 72.0 * eff_zoom + base_stroke * 1.4, 8.0 * eff_zoom, world_rot_with_flip(wt), ink);
-            canvas.fill_oriented_rounded_rect(sx, sy, 20.0 * eff_zoom, 70.0 * eff_zoom, 7.0 * eff_zoom, world_rot_with_flip(wt), fill);
-            let (ax, ay) = view.to_px(wt.transform_point(Vec2f::new(82.0, -20.0)));
-            let (bx2, by2) = view.to_px(wt.transform_point(Vec2f::new(20.0, 26.0)));
-            canvas.fill_capsule(ax, ay, bx2, by2, 13.0 * eff_zoom, ColorRgba::rgb(252, 206, 76));
-            canvas.fill_capsule(ax, ay, bx2, by2, 9.5 * eff_zoom, darken(fill, 0.08));
+            // Flowing saree skirt + vertical pleats + gold zari border + curved pallu drape + necklace!
+            let (sx, sy) = view.to_px(wt.transform_point(Vec2f::new(4.0, 0.0)));
+            canvas.fill_oriented_rounded_rect(sx, sy, 28.0 * eff_zoom + base_stroke * 1.4, 76.0 * eff_zoom + base_stroke * 1.4, 9.0 * eff_zoom, world_rot_with_flip(wt), ink);
+            canvas.fill_oriented_rounded_rect(sx, sy, 26.0 * eff_zoom, 74.0 * eff_zoom, 8.0 * eff_zoom, world_rot_with_flip(wt), fill);
+            // Gold zari border along waist hem
+            let (zx, zy) = view.to_px(wt.transform_point(Vec2f::new(-5.0, 0.0)));
+            canvas.fill_oriented_rounded_rect(zx, zy, 6.0 * eff_zoom, 72.0 * eff_zoom, 2.5 * eff_zoom, world_rot_with_flip(wt), ColorRgba::rgb(252, 206, 72));
+            // Draped diagonal pallu with rich double zari trim
+            let (ax, ay) = view.to_px(wt.transform_point(Vec2f::new(82.0, -22.0)));
+            let (bx2, by2) = view.to_px(wt.transform_point(Vec2f::new(16.0, 27.0)));
+            canvas.fill_capsule(ax, ay, bx2, by2, 14.5 * eff_zoom, ColorRgba::rgb(252, 206, 76));
+            canvas.fill_capsule(ax, ay, bx2, by2, 10.5 * eff_zoom, darken(fill, 0.08));
+            canvas.fill_capsule(ax, ay, bx2, by2, 2.0 * eff_zoom, ColorRgba::rgba(255, 232, 148, 175));
+            // Gold necklace at neckline
+            for a in [-0.7_f32, -0.35, 0.0, 0.35, 0.7] {
+                let (nx, ny) = view.to_px(wt.transform_point(Vec2f::new(88.0 - a.abs() * 6.0, a * 20.0)));
+                canvas.fill_circle(nx, ny, 2.6 * eff_zoom, ColorRgba::rgb(252, 208, 72));
+            }
         }
         OutfitKind::ElderShawl => {
             // Draped village shawl/gamcha across shoulder
@@ -1131,12 +1242,17 @@ fn draw_export_head(
     canvas.fill_circle(erx, ery, r * 0.22 + base_stroke, stroke_color);
     canvas.fill_circle(erx, ery, r * 0.22, skin);
 
-    // Main head with subtle soft cel shading along bottom-right curve
+    // Main layered sculpted oval head with warm cel shading & jawline taper!
     let (cx, cy) = hp(0.0, 0.0);
-    canvas.fill_circle(cx, cy, r + base_stroke, stroke_color);
-    canvas.fill_circle(cx, cy, r, darken(skin, 0.08));
-    let (lcx, lcy) = hp(radius * 0.07, -radius * 0.06);
-    canvas.fill_circle(lcx, lcy, r * 0.90, skin);
+    let rx = r * 1.05;
+    let ry = r * 0.96;
+    canvas.fill_ellipse(cx, cy, ry + base_stroke, rx + base_stroke, stroke_color);
+    canvas.fill_ellipse(cx, cy, ry, rx, darken(skin, 0.11));
+    let (lcx, lcy) = hp(radius * 0.06, -radius * 0.05);
+    canvas.fill_ellipse(lcx, lcy, ry * 0.90, rx * 0.90, skin);
+    // Warm sunlit highlight on forehead/temple
+    let (fhx, fhy) = hp(radius * 0.36, -radius * 0.28);
+    canvas.fill_ellipse(fhx, fhy, r * 0.26, r * 0.13, ColorRgba::rgba(255, 242, 224, 48));
 
     // Hair styles (cleanly above eyebrows/eyes)
     match ch.hair_style {
@@ -1238,36 +1354,49 @@ fn draw_export_head(
         canvas.fill_circle(bdx, bdy, (3.2 * eff_zoom).max(1.8), ColorRgba::rgb(208, 36, 46));
     }
 
-    // Eyes
-    let eye_up = radius * 0.14;
+    // Expressive almond eyes with colored iris, double highlights & female eyelashes
+    let eye_up = radius * 0.13;
     if ch.blinking {
-        let (ax, ay) = hp(eye_up, -eye_spread - 8.0);
-        let (bx, by) = hp(eye_up, -eye_spread + 8.0);
-        canvas.fill_capsule(ax, ay, bx, by, (1.5 * eff_zoom).max(0.8), stroke_color);
-        let (cx2, cy2) = hp(eye_up, eye_spread - 8.0);
-        let (dx2, dy2) = hp(eye_up, eye_spread + 8.0);
-        canvas.fill_capsule(cx2, cy2, dx2, dy2, (1.5 * eff_zoom).max(0.8), stroke_color);
+        for sign in [-1.0_f32, 1.0] {
+            let (ax, ay) = hp(eye_up, sign * eye_spread - 9.0);
+            let (bx, by) = hp(eye_up - 2.0, sign * eye_spread + 9.0);
+            canvas.fill_capsule(ax, ay, bx, by, (1.8 * eff_zoom).max(1.0), stroke_color);
+        }
     } else {
-        let ew = r * if ch.expression == Expression::Surprised { 0.20 } else { 0.17 };
+        let ew = r * if ch.expression == Expression::Surprised { 0.22 } else { 0.19 };
+        let eh = r * if ch.expression == Expression::Surprised { 0.25 } else { 0.20 };
+        let iris_col = ColorRgba::rgb(78, 46, 28);
         for sign in [-1.0_f32, 1.0] {
             let (ex, ey) = hp(eye_up, sign * eye_spread);
-            canvas.fill_circle(ex, ey, ew + (1.4 * eff_zoom).max(0.8), stroke_color);
-            canvas.fill_circle(ex, ey, ew, ColorRgba::rgb(255, 255, 255));
-            let (px, py) = hp(eye_up - 1.0, sign * eye_spread + 2.0);
-            canvas.fill_circle(px, py, ew * 0.55, ColorRgba::rgb(36, 30, 42));
-            let (hx, hy) = hp(eye_up + 2.0, sign * eye_spread + 4.0);
-            canvas.fill_circle(hx, hy, ew * 0.22, ColorRgba::rgb(255, 255, 255));
+            canvas.fill_ellipse(ex, ey, ew + (1.4 * eff_zoom).max(0.8), eh + (1.4 * eff_zoom).max(0.8), stroke_color);
+            canvas.fill_ellipse(ex, ey, ew, eh, ColorRgba::rgb(255, 255, 255));
+            // Colored iris + deep pupil + crisp double specular highlight
+            let (ix, iy) = hp(eye_up - 1.2, sign * eye_spread + 1.5);
+            canvas.fill_circle(ix, iy, ew * 0.62, iris_col);
+            canvas.fill_circle(ix, iy, ew * 0.38, ColorRgba::rgb(24, 18, 28));
+            let (h1x, h1y) = hp(eye_up + 2.8, sign * eye_spread + 3.6);
+            let (h2x, h2y) = hp(eye_up - 2.5, sign * eye_spread - 1.5);
+            canvas.fill_circle(h1x, h1y, ew * 0.22, ColorRgba::rgb(255, 255, 255));
+            canvas.fill_circle(h2x, h2y, ew * 0.11, ColorRgba::rgba(255, 255, 255, 200));
+            // Upper eyelid lash arc (extra wing for saree/ponytail characters)
+            let (lx0, ly0) = hp(eye_up + eh * 0.72 / eff_zoom, sign * eye_spread - ew * 0.85 / eff_zoom);
+            let (lx1, ly1) = hp(eye_up + eh * 0.82 / eff_zoom, sign * eye_spread + ew * 0.85 / eff_zoom);
+            let lash_w = if ch.has_bindi || ch.hair_style == HairStyle::Ponytail { 2.4 } else { 1.5 } * eff_zoom;
+            canvas.fill_capsule(lx0, ly0, lx1, ly1, lash_w.max(0.9), stroke_color);
         }
     }
 
-    // Blush & nose
-    let blush = ColorRgba::rgba(245, 132, 132, 92);
-    let (blx, bly) = hp(-radius * 0.12, -radius * 0.52);
-    let (brx, bry) = hp(-radius * 0.12, radius * 0.52);
-    canvas.fill_circle(blx, bly, r * 0.14, blush);
-    canvas.fill_circle(brx, bry, r * 0.14, blush);
-    let (nx, ny) = hp(-radius * 0.06, 0.0);
-    canvas.fill_circle(nx, ny, r * 0.075, darken(skin, 0.14));
+    // Soft sculpted curved nose + subtle cheek blush
+    let blush = ColorRgba::rgba(245, 118, 118, 92);
+    let (blx, bly) = hp(-radius * 0.12, -radius * 0.54);
+    let (brx, bry) = hp(-radius * 0.12, radius * 0.54);
+    canvas.fill_ellipse(blx, bly, r * 0.16, r * 0.09, blush);
+    canvas.fill_ellipse(brx, bry, r * 0.16, r * 0.09, blush);
+    let (nx0, ny0) = hp(radius * 0.02, -1.5);
+    let (nx1, ny1) = hp(-radius * 0.12, 2.5);
+    canvas.fill_capsule(nx0, ny0, nx1, ny1, (2.1 * eff_zoom).max(1.1), darken(skin, 0.24));
+    let (ntx, nty) = hp(-radius * 0.11, 0.0);
+    canvas.fill_ellipse(ntx, nty, r * 0.09, r * 0.06, darken(skin, 0.16));
 
     // Optional beard along lower chin
     if ch.has_beard {
@@ -1316,19 +1445,28 @@ fn draw_export_head(
         MouthShape::Open => {
             let (mx, my) = hp(m_up, 0.0);
             let rot = world_rot_with_flip(wt);
-            canvas.fill_oriented_rounded_rect(mx, my, (18.0 + 3.0) * eff_zoom, (22.0 + 3.0) * eff_zoom, 9.0 * eff_zoom, rot, stroke_color);
-            canvas.fill_oriented_rounded_rect(mx, my, 18.0 * eff_zoom, 22.0 * eff_zoom, 8.0 * eff_zoom, rot, m_fill);
+            // Rich open mouth: dark interior + crisp white upper teeth + cute pink tongue!
+            canvas.fill_oriented_rounded_rect(mx, my, (19.0 + 3.0) * eff_zoom, (24.0 + 3.0) * eff_zoom, 10.0 * eff_zoom, rot, stroke_color);
+            canvas.fill_oriented_rounded_rect(mx, my, 19.0 * eff_zoom, 24.0 * eff_zoom, 9.0 * eff_zoom, rot, ColorRgba::rgb(112, 32, 42));
+            let (tx, ty) = hp(m_up + 5.8, 0.0);
+            canvas.fill_oriented_rounded_rect(tx, ty, 5.2 * eff_zoom, 18.0 * eff_zoom, 2.2 * eff_zoom, rot, ColorRgba::rgb(252, 250, 246));
+            let (tgx, tgy) = hp(m_up - 5.2, 0.0);
+            canvas.fill_ellipse(tgx, tgy, 8.0 * eff_zoom, 4.6 * eff_zoom, ColorRgba::rgb(232, 102, 114));
         }
         MouthShape::Wide => {
             let (mx, my) = hp(m_up, 0.0);
             let rot = world_rot_with_flip(wt);
-            canvas.fill_oriented_rounded_rect(mx, my, (11.0 + 3.0) * eff_zoom, (30.0 + 3.0) * eff_zoom, 6.0 * eff_zoom, rot, stroke_color);
-            canvas.fill_oriented_rounded_rect(mx, my, 11.0 * eff_zoom, 30.0 * eff_zoom, 5.0 * eff_zoom, rot, m_fill);
+            canvas.fill_oriented_rounded_rect(mx, my, (13.0 + 3.0) * eff_zoom, (32.0 + 3.0) * eff_zoom, 7.0 * eff_zoom, rot, stroke_color);
+            canvas.fill_oriented_rounded_rect(mx, my, 13.0 * eff_zoom, 32.0 * eff_zoom, 6.0 * eff_zoom, rot, ColorRgba::rgb(112, 32, 42));
+            let (tx, ty) = hp(m_up + 3.2, 0.0);
+            canvas.fill_oriented_rounded_rect(tx, ty, 4.8 * eff_zoom, 26.0 * eff_zoom, 2.0 * eff_zoom, rot, ColorRgba::rgb(252, 250, 246));
         }
         MouthShape::Round => {
             let (mx, my) = hp(m_up, 0.0);
             canvas.fill_circle(mx, my, r * 0.17 + m_thick, stroke_color);
-            canvas.fill_circle(mx, my, r * 0.17, m_fill);
+            canvas.fill_circle(mx, my, r * 0.17, ColorRgba::rgb(112, 32, 42));
+            let (tgx, tgy) = hp(m_up - 4.0, 0.0);
+            canvas.fill_ellipse(tgx, tgy, r * 0.11, r * 0.07, ColorRgba::rgb(232, 102, 114));
         }
     }
 }
