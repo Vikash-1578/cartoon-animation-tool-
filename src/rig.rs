@@ -178,7 +178,12 @@ pub fn solve_two_bone_ik(character: &mut Character, chain: &IkChain, target_worl
         let Some(l) = character.bone(chain.lower_id) else {
             return false;
         };
-        (l.length.max(0.001), l.rest_rotation, l.min_rotation, l.max_rotation)
+        (
+            l.length.max(0.001),
+            l.rest_rotation,
+            l.min_rotation,
+            l.max_rotation,
+        )
     };
 
     let parent_wt = match upper_parent_id {
@@ -263,8 +268,14 @@ mod tests {
         let head = ch.bone(3).unwrap();
         assert_eq!(head.local.position, head.rest_position);
         assert!(head.local.rotation <= head.max_rotation);
-        assert!(ch.bone(5).unwrap().local.rotation >= 0.0, "Forearm L must not hyperextend");
-        assert!(ch.bone(11).unwrap().local.rotation <= 0.0, "Shin R must not hyperextend");
+        assert!(
+            ch.bone(5).unwrap().local.rotation >= 0.0,
+            "Forearm L must not hyperextend"
+        );
+        assert!(
+            ch.bone(11).unwrap().local.rotation <= 0.0,
+            "Shin R must not hyperextend"
+        );
 
         ch.reset_pose();
         let world = solve_fk(&ch);
@@ -299,7 +310,10 @@ mod tests {
         assert!(err < 1.5, "IK should reach target closely, got error {err}");
 
         let elbow_r = ch.bone(arm_r.lower_id).unwrap();
-        assert!(elbow_r.local.rotation >= elbow_r.min_rotation && elbow_r.local.rotation <= elbow_r.max_rotation);
+        assert!(
+            elbow_r.local.rotation >= elbow_r.min_rotation
+                && elbow_r.local.rotation <= elbow_r.max_rotation
+        );
 
         ch.reset_pose();
         let world_after = solve_fk(&ch);
@@ -344,7 +358,10 @@ mod tests {
     #[test]
     fn custom_bone_ids_support_two_bone_ik() {
         let mut ch = blank_scene().characters.remove(0);
-        assert!(ch.ik_chains.is_empty(), "Blank rig should start with no hardcoded IK chains");
+        assert!(
+            ch.ik_chains.is_empty(),
+            "Blank rig should start with no hardcoded IK chains"
+        );
 
         ch.bones.push(Bone {
             id: 100,
@@ -400,11 +417,17 @@ mod tests {
         // Delete Forearm R (id 7) -> Hand R IK (6 -> 7) must be automatically removed
         assert!(ch.delete_bone(7));
         assert_eq!(ch.ik_chains.len(), 3);
-        assert!(ch.ik_chains.iter().all(|c| c.upper_id != 7 && c.lower_id != 7));
+        assert!(ch
+            .ik_chains
+            .iter()
+            .all(|c| c.upper_id != 7 && c.lower_id != 7));
 
         // Delete Thigh L (id 8) -> Foot L IK (8 -> 9) must be automatically removed
         assert!(ch.delete_bone(8));
         assert_eq!(ch.ik_chains.len(), 2);
-        assert!(ch.ik_chains.iter().all(|c| c.upper_id != 8 && c.lower_id != 8));
+        assert!(ch
+            .ik_chains
+            .iter()
+            .all(|c| c.upper_id != 8 && c.lower_id != 8));
     }
 }

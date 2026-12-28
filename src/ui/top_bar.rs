@@ -79,7 +79,7 @@ impl CartoonApp {
 
             ui.separator();
             ui.horizontal(|ui| {
-                ui.label("Project:");
+                ui.label(if self.dirty { "Project*:" } else { "Project:" });
                 ui.add(
                     egui::TextEdit::singleline(&mut self.project_path)
                         .desired_width(175.0)
@@ -94,7 +94,10 @@ impl CartoonApp {
                         self.duration,
                     );
                     self.status_msg = Some(match save_project(&path, &project) {
-                        Ok(()) => (format!("Saved: {}", path.display()), false),
+                        Ok(()) => {
+                            self.dirty = false;
+                            (format!("Saved: {}", path.display()), false)
+                        }
                         Err(e) => (e, true),
                     });
                 }
@@ -112,7 +115,8 @@ impl CartoonApp {
                                 self.active_char_id = first.id;
                                 self.selected_bone = first.bones.first().map(|b| b.id);
                             }
-                            self.bg_path_input = self.scene.bg_image_path.clone().unwrap_or_default();
+                            self.bg_path_input =
+                                self.scene.bg_image_path.clone().unwrap_or_default();
                             self.history.clear();
                             let total_keys: usize =
                                 self.clips.values().map(|c| c.keyframes.len()).sum();
@@ -134,10 +138,31 @@ impl CartoonApp {
                     .show_ui(ui, |ui| {
                         for &p in PlaceKind::ALL {
                             if ui.selectable_value(&mut place, p, p.label()).changed() {
+                                let before_place = self.scene.place;
+                                let before_bg = self.scene.bg_image_path.clone();
                                 self.scene.apply_place(place);
+                                self.dirty = true;
+                                self.history.push(crate::history::EditAction::ScenePlace {
+                                    before_place,
+                                    after_place: place,
+                                    before_bg: before_bg.clone(),
+                                    after_bg: before_bg,
+                                });
                             }
                         }
                     });
+                if ui.small_button("Check Assets").clicked() {
+                    let pdir = PathBuf::from(self.project_path.trim())
+                        .parent()
+                        .filter(|p| !p.as_os_str().is_empty())
+                        .map(PathBuf::from);
+                    let rep = crate::assets::validate_scene_assets(
+                        &self.scene,
+                        &self.clips,
+                        pdir.as_deref(),
+                    );
+                    self.status_msg = Some((rep.summary(), rep.has_blocking_errors()));
+                }
 
                 ui.separator();
                 ui.label("MP4:");
@@ -157,7 +182,11 @@ impl CartoonApp {
                 if ui
                     .add_enabled(
                         !is_exporting,
-                        egui::Button::new(if is_exporting { "Rendering..." } else { "Export MP4" }),
+                        egui::Button::new(if is_exporting {
+                            "Rendering..."
+                        } else {
+                            "Export MP4"
+                        }),
                     )
                     .clicked()
                 {

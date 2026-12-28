@@ -116,22 +116,21 @@ impl AnimationClip {
             *existing = kf;
         } else {
             self.keyframes.push(kf);
-            self.keyframes
-                .sort_by(|a, b| a.time.partial_cmp(&b.time).unwrap_or(std::cmp::Ordering::Equal));
+            self.keyframes.sort_by(|a, b| {
+                a.time
+                    .partial_cmp(&b.time)
+                    .unwrap_or(std::cmp::Ordering::Equal)
+            });
         }
     }
 
     pub fn remove_near(&mut self, time: f32, tolerance: f32) -> bool {
-        let best = self
-            .keyframes
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                (a.time - time)
-                    .abs()
-                    .partial_cmp(&(b.time - time).abs())
-                    .unwrap_or(std::cmp::Ordering::Equal)
-            });
+        let best = self.keyframes.iter().enumerate().min_by(|(_, a), (_, b)| {
+            (a.time - time)
+                .abs()
+                .partial_cmp(&(b.time - time).abs())
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
 
         if let Some((idx, kf)) = best {
             if (kf.time - time).abs() <= tolerance {
@@ -185,7 +184,11 @@ impl AnimationClip {
                     let u = a.easing.apply(raw_u);
 
                     for bone in &mut character.bones {
-                        let ra = a.bone_rotations.get(&bone.id).copied().unwrap_or(bone.rest_rotation);
+                        let ra = a
+                            .bone_rotations
+                            .get(&bone.id)
+                            .copied()
+                            .unwrap_or(bone.rest_rotation);
                         let rb = b.bone_rotations.get(&bone.id).copied().unwrap_or(ra);
                         let blended = ra + (rb - ra) * u;
                         bone.set_rotation_clamped(blended);
@@ -376,24 +379,52 @@ pub fn demo_jump_clip(character: &Character) -> AnimationClip {
     // Crouch
     let mut crouch = base.clone();
     crouch.root_position.y = base.rest_root_position.y + 32.0;
-    if let Some(b) = crouch.bone_mut(8) { b.set_rotation_clamped(std::f32::consts::PI + 0.55); }
-    if let Some(b) = crouch.bone_mut(9) { b.set_rotation_clamped(0.95); }
-    if let Some(b) = crouch.bone_mut(10) { b.set_rotation_clamped(std::f32::consts::PI - 0.55); }
-    if let Some(b) = crouch.bone_mut(11) { b.set_rotation_clamped(-0.95); }
-    if let Some(b) = crouch.bone_mut(4) { b.set_rotation_clamped(-2.95); }
-    if let Some(b) = crouch.bone_mut(6) { b.set_rotation_clamped(2.95); }
+    if let Some(b) = crouch.bone_mut(8) {
+        b.set_rotation_clamped(std::f32::consts::PI + 0.55);
+    }
+    if let Some(b) = crouch.bone_mut(9) {
+        b.set_rotation_clamped(0.95);
+    }
+    if let Some(b) = crouch.bone_mut(10) {
+        b.set_rotation_clamped(std::f32::consts::PI - 0.55);
+    }
+    if let Some(b) = crouch.bone_mut(11) {
+        b.set_rotation_clamped(-0.95);
+    }
+    if let Some(b) = crouch.bone_mut(4) {
+        b.set_rotation_clamped(-2.95);
+    }
+    if let Some(b) = crouch.bone_mut(6) {
+        b.set_rotation_clamped(2.95);
+    }
 
     // Peak Jump & Cheer!
     let mut peak = base.clone();
     peak.root_position.y = base.rest_root_position.y - 78.0;
-    if let Some(b) = peak.bone_mut(4) { b.set_rotation_clamped(-0.65); }
-    if let Some(b) = peak.bone_mut(5) { b.set_rotation_clamped(0.35); }
-    if let Some(b) = peak.bone_mut(6) { b.set_rotation_clamped(0.65); }
-    if let Some(b) = peak.bone_mut(7) { b.set_rotation_clamped(-0.35); }
-    if let Some(b) = peak.bone_mut(8) { b.set_rotation_clamped(std::f32::consts::PI + 0.35); }
-    if let Some(b) = peak.bone_mut(9) { b.set_rotation_clamped(0.65); }
-    if let Some(b) = peak.bone_mut(10) { b.set_rotation_clamped(std::f32::consts::PI - 0.35); }
-    if let Some(b) = peak.bone_mut(11) { b.set_rotation_clamped(-0.65); }
+    if let Some(b) = peak.bone_mut(4) {
+        b.set_rotation_clamped(-0.65);
+    }
+    if let Some(b) = peak.bone_mut(5) {
+        b.set_rotation_clamped(0.35);
+    }
+    if let Some(b) = peak.bone_mut(6) {
+        b.set_rotation_clamped(0.65);
+    }
+    if let Some(b) = peak.bone_mut(7) {
+        b.set_rotation_clamped(-0.35);
+    }
+    if let Some(b) = peak.bone_mut(8) {
+        b.set_rotation_clamped(std::f32::consts::PI + 0.35);
+    }
+    if let Some(b) = peak.bone_mut(9) {
+        b.set_rotation_clamped(0.65);
+    }
+    if let Some(b) = peak.bone_mut(10) {
+        b.set_rotation_clamped(std::f32::consts::PI - 0.35);
+    }
+    if let Some(b) = peak.bone_mut(11) {
+        b.set_rotation_clamped(-0.65);
+    }
     peak.mouth_shape = MouthShape::Open;
 
     clip.upsert_keyframe(Keyframe::capture(&base, 0.0, Easing::Smooth));
@@ -447,6 +478,9 @@ mod tests {
         assert!(ch.root_position.y < base_y - 50.0, "Character must jump up");
 
         clip.sample_into(2.4, &mut ch);
-        assert!((ch.root_position.y - base_y).abs() < 0.5, "Character must land on ground");
+        assert!(
+            (ch.root_position.y - base_y).abs() < 0.5,
+            "Character must land on ground"
+        );
     }
 }

@@ -19,33 +19,48 @@ pub fn build_anatomical_detail_bones() -> Vec<Bone> {
     let mut bones = Vec::with_capacity(183);
     let mut next_id = 24u32;
 
-    let mut push_bone = |name: String, parent: u32, pos: Vec2f, rot: f32, length: f32, limit: f32| -> u32 {
-        let id = next_id;
-        next_id += 1;
-        bones.push(Bone {
-            id,
-            name,
-            parent: Some(parent),
-            local: Transform2D {
-                position: pos,
-                rotation: rot,
-                scale: Vec2f::ONE,
-            },
-            length,
-            rest_position: pos,
-            rest_rotation: rot,
-            min_rotation: rot - limit,
-            max_rotation: rot + limit,
-            pin_position: true,
-            attachments: Vec::new(),
-        });
-        id
-    };
+    let mut push_bone =
+        |name: String, parent: u32, pos: Vec2f, rot: f32, length: f32, limit: f32| -> u32 {
+            let id = next_id;
+            next_id += 1;
+            bones.push(Bone {
+                id,
+                name,
+                parent: Some(parent),
+                local: Transform2D {
+                    position: pos,
+                    rotation: rot,
+                    scale: Vec2f::ONE,
+                },
+                length,
+                rest_position: pos,
+                rest_rotation: rot,
+                min_rotation: rot - limit,
+                max_rotation: rot + limit,
+                pin_position: true,
+                attachments: Vec::new(),
+            });
+            id
+        };
 
     // --- 1. Pelvis & Coccyx (3 bones) — Hip id=1 represents Sacrum ---
     push_bone("Coccyx".into(), 1, Vec2f::new(-10.0, 0.0), PI, 8.0, 0.45);
-    push_bone("Pelvis (Os Coxae) L".into(), 1, Vec2f::new(4.0, -18.0), -1.2, 16.0, 0.35);
-    push_bone("Pelvis (Os Coxae) R".into(), 1, Vec2f::new(4.0, 18.0), 1.2, 16.0, 0.35);
+    push_bone(
+        "Pelvis (Os Coxae) L".into(),
+        1,
+        Vec2f::new(4.0, -18.0),
+        -1.2,
+        16.0,
+        0.35,
+    );
+    push_bone(
+        "Pelvis (Os Coxae) R".into(),
+        1,
+        Vec2f::new(4.0, 18.0),
+        1.2,
+        16.0,
+        0.35,
+    );
 
     // --- 2. Vertebral Column (23 bones) — Torso id=2 represents T12 ---
     // Lumbar L5..L1 (5 bones)
@@ -94,16 +109,58 @@ pub fn build_anatomical_detail_bones() -> Vec<Bone> {
     for (t_num, vid) in thoracic_ids {
         let span = 22.0 + (1.0 - ((t_num as f32 - 6.5).abs() / 6.5)).max(0.0) * 10.0;
         let angle = if t_num <= 10 { -1.38 } else { -1.65 };
-        push_bone(format!("Rib {t_num} L"), vid, Vec2f::new(2.0, -4.0), angle, span, 0.15);
-        push_bone(format!("Rib {t_num} R"), vid, Vec2f::new(2.0, 4.0), -angle, span, 0.15);
+        push_bone(
+            format!("Rib {t_num} L"),
+            vid,
+            Vec2f::new(2.0, -4.0),
+            angle,
+            span,
+            0.15,
+        );
+        push_bone(
+            format!("Rib {t_num} R"),
+            vid,
+            Vec2f::new(2.0, 4.0),
+            -angle,
+            span,
+            0.15,
+        );
     }
 
     // --- 4. Skull, Face, Hyoid & Ear Ossicles (28 bones) — Head id=3 represents Frontal ---
     // Cranium (7 more)
-    push_bone("Parietal L".into(), 3, Vec2f::new(66.0, -18.0), -0.8, 22.0, 0.1);
-    push_bone("Parietal R".into(), 3, Vec2f::new(66.0, 18.0), 0.8, 22.0, 0.1);
-    let temp_l = push_bone("Temporal L".into(), 3, Vec2f::new(44.0, -28.0), -1.5, 16.0, 0.1);
-    let temp_r = push_bone("Temporal R".into(), 3, Vec2f::new(44.0, 28.0), 1.5, 16.0, 0.1);
+    push_bone(
+        "Parietal L".into(),
+        3,
+        Vec2f::new(66.0, -18.0),
+        -0.8,
+        22.0,
+        0.1,
+    );
+    push_bone(
+        "Parietal R".into(),
+        3,
+        Vec2f::new(66.0, 18.0),
+        0.8,
+        22.0,
+        0.1,
+    );
+    let temp_l = push_bone(
+        "Temporal L".into(),
+        3,
+        Vec2f::new(44.0, -28.0),
+        -1.5,
+        16.0,
+        0.1,
+    );
+    let temp_r = push_bone(
+        "Temporal R".into(),
+        3,
+        Vec2f::new(44.0, 28.0),
+        1.5,
+        16.0,
+        0.1,
+    );
     push_bone("Occipital".into(), 3, Vec2f::new(30.0, 0.0), PI, 18.0, 0.1);
     push_bone("Sphenoid".into(), 3, Vec2f::new(46.0, 0.0), 0.0, 10.0, 0.1);
     push_bone("Ethmoid".into(), 3, Vec2f::new(50.0, 0.0), 0.0, 8.0, 0.1);
@@ -111,16 +168,72 @@ pub fn build_anatomical_detail_bones() -> Vec<Bone> {
     // Facial bones (14)
     push_bone("Nasal L".into(), 3, Vec2f::new(46.0, -4.0), -0.2, 7.0, 0.1);
     push_bone("Nasal R".into(), 3, Vec2f::new(46.0, 4.0), 0.2, 7.0, 0.1);
-    push_bone("Maxilla L".into(), 3, Vec2f::new(34.0, -10.0), -0.5, 12.0, 0.1);
-    push_bone("Maxilla R".into(), 3, Vec2f::new(34.0, 10.0), 0.5, 12.0, 0.1);
-    push_bone("Zygomatic L".into(), 3, Vec2f::new(40.0, -20.0), -1.0, 10.0, 0.1);
-    push_bone("Zygomatic R".into(), 3, Vec2f::new(40.0, 20.0), 1.0, 10.0, 0.1);
-    push_bone("Lacrimal L".into(), 3, Vec2f::new(48.0, -9.0), -0.4, 5.0, 0.1);
+    push_bone(
+        "Maxilla L".into(),
+        3,
+        Vec2f::new(34.0, -10.0),
+        -0.5,
+        12.0,
+        0.1,
+    );
+    push_bone(
+        "Maxilla R".into(),
+        3,
+        Vec2f::new(34.0, 10.0),
+        0.5,
+        12.0,
+        0.1,
+    );
+    push_bone(
+        "Zygomatic L".into(),
+        3,
+        Vec2f::new(40.0, -20.0),
+        -1.0,
+        10.0,
+        0.1,
+    );
+    push_bone(
+        "Zygomatic R".into(),
+        3,
+        Vec2f::new(40.0, 20.0),
+        1.0,
+        10.0,
+        0.1,
+    );
+    push_bone(
+        "Lacrimal L".into(),
+        3,
+        Vec2f::new(48.0, -9.0),
+        -0.4,
+        5.0,
+        0.1,
+    );
     push_bone("Lacrimal R".into(), 3, Vec2f::new(48.0, 9.0), 0.4, 5.0, 0.1);
-    push_bone("Palatine L".into(), 3, Vec2f::new(31.0, -6.0), -0.5, 6.0, 0.1);
+    push_bone(
+        "Palatine L".into(),
+        3,
+        Vec2f::new(31.0, -6.0),
+        -0.5,
+        6.0,
+        0.1,
+    );
     push_bone("Palatine R".into(), 3, Vec2f::new(31.0, 6.0), 0.5, 6.0, 0.1);
-    push_bone("Inferior Nasal Concha L".into(), 3, Vec2f::new(38.0, -4.0), -0.3, 5.0, 0.1);
-    push_bone("Inferior Nasal Concha R".into(), 3, Vec2f::new(38.0, 4.0), 0.3, 5.0, 0.1);
+    push_bone(
+        "Inferior Nasal Concha L".into(),
+        3,
+        Vec2f::new(38.0, -4.0),
+        -0.3,
+        5.0,
+        0.1,
+    );
+    push_bone(
+        "Inferior Nasal Concha R".into(),
+        3,
+        Vec2f::new(38.0, 4.0),
+        0.3,
+        5.0,
+        0.1,
+    );
     push_bone("Vomer".into(), 3, Vec2f::new(38.0, 0.0), 0.0, 7.0, 0.1);
     push_bone("Mandible".into(), 3, Vec2f::new(22.0, 0.0), PI, 16.0, 0.65);
 
@@ -128,19 +241,89 @@ pub fn build_anatomical_detail_bones() -> Vec<Bone> {
     push_bone("Hyoid".into(), c3_id, Vec2f::new(2.0, 0.0), 0.0, 8.0, 0.25);
 
     // Auditory ossicles (6)
-    let malleus_l = push_bone("Malleus L".into(), temp_l, Vec2f::new(4.0, 0.0), 0.0, 3.0, 0.15);
-    let incus_l = push_bone("Incus L".into(), malleus_l, Vec2f::new(3.0, 0.0), 0.2, 3.0, 0.15);
-    push_bone("Stapes L".into(), incus_l, Vec2f::new(3.0, 0.0), -0.2, 2.5, 0.15);
+    let malleus_l = push_bone(
+        "Malleus L".into(),
+        temp_l,
+        Vec2f::new(4.0, 0.0),
+        0.0,
+        3.0,
+        0.15,
+    );
+    let incus_l = push_bone(
+        "Incus L".into(),
+        malleus_l,
+        Vec2f::new(3.0, 0.0),
+        0.2,
+        3.0,
+        0.15,
+    );
+    push_bone(
+        "Stapes L".into(),
+        incus_l,
+        Vec2f::new(3.0, 0.0),
+        -0.2,
+        2.5,
+        0.15,
+    );
 
-    let malleus_r = push_bone("Malleus R".into(), temp_r, Vec2f::new(4.0, 0.0), 0.0, 3.0, 0.15);
-    let incus_r = push_bone("Incus R".into(), malleus_r, Vec2f::new(3.0, 0.0), -0.2, 3.0, 0.15);
-    push_bone("Stapes R".into(), incus_r, Vec2f::new(3.0, 0.0), 0.2, 2.5, 0.15);
+    let malleus_r = push_bone(
+        "Malleus R".into(),
+        temp_r,
+        Vec2f::new(4.0, 0.0),
+        0.0,
+        3.0,
+        0.15,
+    );
+    let incus_r = push_bone(
+        "Incus R".into(),
+        malleus_r,
+        Vec2f::new(3.0, 0.0),
+        -0.2,
+        3.0,
+        0.15,
+    );
+    push_bone(
+        "Stapes R".into(),
+        incus_r,
+        Vec2f::new(3.0, 0.0),
+        0.2,
+        2.5,
+        0.15,
+    );
 
     // --- 5. Shoulder Girdle (4 bones) ---
-    let clav_l = push_bone("Clavicle L".into(), sternum_id, Vec2f::new(22.0, -4.0), -1.45, 28.0, 0.35);
-    push_bone("Scapula L".into(), clav_l, Vec2f::new(26.0, 0.0), -1.2, 20.0, 0.35);
-    let clav_r = push_bone("Clavicle R".into(), sternum_id, Vec2f::new(22.0, 4.0), 1.45, 28.0, 0.35);
-    push_bone("Scapula R".into(), clav_r, Vec2f::new(26.0, 0.0), 1.2, 20.0, 0.35);
+    let clav_l = push_bone(
+        "Clavicle L".into(),
+        sternum_id,
+        Vec2f::new(22.0, -4.0),
+        -1.45,
+        28.0,
+        0.35,
+    );
+    push_bone(
+        "Scapula L".into(),
+        clav_l,
+        Vec2f::new(26.0, 0.0),
+        -1.2,
+        20.0,
+        0.35,
+    );
+    let clav_r = push_bone(
+        "Clavicle R".into(),
+        sternum_id,
+        Vec2f::new(22.0, 4.0),
+        1.45,
+        28.0,
+        0.35,
+    );
+    push_bone(
+        "Scapula R".into(),
+        clav_r,
+        Vec2f::new(26.0, 0.0),
+        1.2,
+        20.0,
+        0.35,
+    );
 
     // --- 6. Forearm Ulnae (2 bones) — Radius is Forearm L (5) / R (7) ---
     push_bone("Ulna L".into(), 4, Vec2f::new(58.0, -3.5), 0.15, 50.0, 2.4);
@@ -164,7 +347,14 @@ pub fn build_anatomical_detail_bones() -> Vec<Bone> {
         {
             let y = thumb_sign * ((idx as f32 - 3.0) * 2.4);
             let x = if idx < 4 { 2.0 } else { 6.0 };
-            push_bone(format!("{cname} {side}"), hand_id, Vec2f::new(x, y), 0.0, 4.5, 0.4);
+            push_bone(
+                format!("{cname} {side}"),
+                hand_id,
+                Vec2f::new(x, y),
+                0.0,
+                4.5,
+                0.4,
+            );
         }
 
         // 5 metacarpals
@@ -208,20 +398,83 @@ pub fn build_anatomical_detail_bones() -> Vec<Bone> {
 
     // --- 8. Patellae & Fibulae (4 bones) ---
     push_bone("Patella L".into(), 8, Vec2f::new(64.0, -6.0), 0.0, 7.0, 0.3);
-    push_bone("Fibula L".into(), 8, Vec2f::new(66.0, -4.5), 0.0, 60.0, 2.25);
+    push_bone(
+        "Fibula L".into(),
+        8,
+        Vec2f::new(66.0, -4.5),
+        0.0,
+        60.0,
+        2.25,
+    );
     push_bone("Patella R".into(), 10, Vec2f::new(64.0, 6.0), 0.0, 7.0, 0.3);
-    push_bone("Fibula R".into(), 10, Vec2f::new(66.0, 4.5), 0.0, 60.0, 2.25);
+    push_bone(
+        "Fibula R".into(),
+        10,
+        Vec2f::new(66.0, 4.5),
+        0.0,
+        60.0,
+        2.25,
+    );
 
     // --- 9. Feet: 26 per foot × 2 = 52 bones ---
     for (side, shin_id, y_sign) in [("L", 9u32, -1.0_f32), ("R", 11u32, 1.0_f32)] {
         // 7 tarsals
-        let talus_id = push_bone(format!("Talus {side}"), shin_id, Vec2f::new(60.0, 0.0), y_sign * 1.4, 8.0, 0.7);
-        push_bone(format!("Calcaneus {side}"), talus_id, Vec2f::new(-6.0, -y_sign * 4.0), PI, 10.0, 0.3);
-        let nav_id = push_bone(format!("Navicular {side}"), talus_id, Vec2f::new(6.0, 0.0), 0.0, 6.0, 0.3);
-        let med_c = push_bone(format!("Medial Cuneiform {side}"), nav_id, Vec2f::new(5.0, -y_sign * 3.0), 0.0, 5.0, 0.25);
-        let mid_c = push_bone(format!("Intermediate Cuneiform {side}"), nav_id, Vec2f::new(5.0, -y_sign * 1.0), 0.0, 5.0, 0.25);
-        let lat_c = push_bone(format!("Lateral Cuneiform {side}"), nav_id, Vec2f::new(5.0, y_sign * 1.5), 0.0, 5.0, 0.25);
-        let cuboid = push_bone(format!("Cuboid {side}"), talus_id, Vec2f::new(6.0, y_sign * 4.0), 0.0, 6.0, 0.25);
+        let talus_id = push_bone(
+            format!("Talus {side}"),
+            shin_id,
+            Vec2f::new(60.0, 0.0),
+            y_sign * 1.4,
+            8.0,
+            0.7,
+        );
+        push_bone(
+            format!("Calcaneus {side}"),
+            talus_id,
+            Vec2f::new(-6.0, -y_sign * 4.0),
+            PI,
+            10.0,
+            0.3,
+        );
+        let nav_id = push_bone(
+            format!("Navicular {side}"),
+            talus_id,
+            Vec2f::new(6.0, 0.0),
+            0.0,
+            6.0,
+            0.3,
+        );
+        let med_c = push_bone(
+            format!("Medial Cuneiform {side}"),
+            nav_id,
+            Vec2f::new(5.0, -y_sign * 3.0),
+            0.0,
+            5.0,
+            0.25,
+        );
+        let mid_c = push_bone(
+            format!("Intermediate Cuneiform {side}"),
+            nav_id,
+            Vec2f::new(5.0, -y_sign * 1.0),
+            0.0,
+            5.0,
+            0.25,
+        );
+        let lat_c = push_bone(
+            format!("Lateral Cuneiform {side}"),
+            nav_id,
+            Vec2f::new(5.0, y_sign * 1.5),
+            0.0,
+            5.0,
+            0.25,
+        );
+        let cuboid = push_bone(
+            format!("Cuboid {side}"),
+            talus_id,
+            Vec2f::new(6.0, y_sign * 4.0),
+            0.0,
+            6.0,
+            0.25,
+        );
 
         // 5 metatarsals + 14 phalanges
         let toe_parents = [
@@ -278,7 +531,11 @@ pub fn build_anatomical_detail_bones() -> Vec<Bone> {
         }
     }
 
-    debug_assert_eq!(bones.len(), 183, "Expected exactly 183 anatomical detail bones (23 + 183 = 206)");
+    debug_assert_eq!(
+        bones.len(),
+        183,
+        "Expected exactly 183 anatomical detail bones (23 + 183 = 206)"
+    );
     bones
 }
 
@@ -305,7 +562,8 @@ mod tests {
         }
 
         // Verify IDs 1..=206 contiguous and exact parent integrity (no cycles, no dangling parents)
-        let parent_map: HashMap<u32, Option<u32>> = ch.bones.iter().map(|b| (b.id, b.parent)).collect();
+        let parent_map: HashMap<u32, Option<u32>> =
+            ch.bones.iter().map(|b| (b.id, b.parent)).collect();
         for id in 1..=206u32 {
             assert!(parent_map.contains_key(&id), "Missing bone id {id}");
         }

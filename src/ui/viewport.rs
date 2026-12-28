@@ -101,12 +101,19 @@ impl CartoonApp {
             });
     }
 
-    fn handle_draw_tool(&mut self, response: &egui::Response, view: &ViewTransform, active_id: u32) {
+    fn handle_draw_tool(
+        &mut self,
+        response: &egui::Response,
+        view: &ViewTransform,
+        active_id: u32,
+    ) {
         if response.drag_started_by(egui::PointerButton::Primary) {
             if let Some(pos) = response.interact_pointer_pos() {
                 let wp = view.screen_to_world(pos);
                 let (cid, bid, local_pt) = if self.draw_on_selected_bone {
-                    if let (Some(bid), Some(ch)) = (self.selected_bone, self.scene.character(active_id)) {
+                    if let (Some(bid), Some(ch)) =
+                        (self.selected_bone, self.scene.character(active_id))
+                    {
                         let world = solve_fk(ch);
                         if let Some(wt) = world.get(&bid) {
                             (Some(active_id), Some(bid), world_to_bone_local(wt, wp))
@@ -138,7 +145,8 @@ impl CartoonApp {
                 self.active_stroke_id = Some(id);
             }
         } else if response.dragged_by(egui::PointerButton::Primary) {
-            if let (Some(sid), Some(pos)) = (self.active_stroke_id, response.interact_pointer_pos()) {
+            if let (Some(sid), Some(pos)) = (self.active_stroke_id, response.interact_pointer_pos())
+            {
                 let wp = view.screen_to_world(pos);
                 let target_info = self
                     .scene
@@ -177,7 +185,8 @@ impl CartoonApp {
     }
 
     fn handle_erase_tool(&mut self, response: &egui::Response, view: &ViewTransform) {
-        if (response.clicked_by(egui::PointerButton::Primary) || response.dragged_by(egui::PointerButton::Primary))
+        if (response.clicked_by(egui::PointerButton::Primary)
+            || response.dragged_by(egui::PointerButton::Primary))
             && response.interact_pointer_pos().is_some()
         {
             let pointer_s = response.interact_pointer_pos().unwrap();
@@ -233,9 +242,15 @@ impl CartoonApp {
             }
         }
         if response.drag_stopped() {
-            if let Some(PendingDrag::Sprite { sprite_id, before_offset }) = self.pending_drag.take() {
+            if let Some(PendingDrag::Sprite {
+                sprite_id,
+                before_offset,
+            }) = self.pending_drag.take()
+            {
                 if let Some(sp) = self.scene.sprites.iter().find(|s| s.id == sprite_id) {
-                    if (sp.offset.x - before_offset.x).abs() > 0.1 || (sp.offset.y - before_offset.y).abs() > 0.1 {
+                    if (sp.offset.x - before_offset.x).abs() > 0.1
+                        || (sp.offset.y - before_offset.y).abs() > 0.1
+                    {
                         self.history.push(EditAction::MoveSprite {
                             sprite_id,
                             before_offset,
@@ -256,20 +271,29 @@ impl CartoonApp {
     ) {
         self.hovered_ik = None;
         if self.show_ik {
-            if let (Some(pointer), Some(ch)) = (response.hover_pos(), self.scene.character(active_id)) {
+            if let (Some(pointer), Some(ch)) =
+                (response.hover_pos(), self.scene.character(active_id))
+            {
                 self.hovered_ik = hit_test_ik_handle(ch, view, pointer);
             }
         }
 
         if response.drag_started_by(egui::PointerButton::Primary) {
-            if let (Some(pointer), Some(ch)) =
-                (ui.input(|i| i.pointer.press_origin()), self.scene.character(active_id))
-            {
+            if let (Some(pointer), Some(ch)) = (
+                ui.input(|i| i.pointer.press_origin()),
+                self.scene.character(active_id),
+            ) {
                 if self.show_ik {
                     if let Some(ik_idx) = hit_test_ik_handle(ch, view, pointer) {
                         if let Some(chain) = ch.ik_chains.get(ik_idx) {
-                            let ub = ch.bone(chain.upper_id).map(|b| b.local.rotation).unwrap_or(0.0);
-                            let lb = ch.bone(chain.lower_id).map(|b| b.local.rotation).unwrap_or(0.0);
+                            let ub = ch
+                                .bone(chain.upper_id)
+                                .map(|b| b.local.rotation)
+                                .unwrap_or(0.0);
+                            let lb = ch
+                                .bone(chain.lower_id)
+                                .map(|b| b.local.rotation)
+                                .unwrap_or(0.0);
                             self.pending_drag = Some(PendingDrag::Ik {
                                 char_id: active_id,
                                 upper_id: chain.upper_id,
@@ -283,7 +307,8 @@ impl CartoonApp {
                         self.active_bone_drag = None;
                         self.playing = false;
                     } else if self.show_bones {
-                        if let Some(bid) = hit_test_bone(ch, view, pointer, self.show_detail_bones) {
+                        if let Some(bid) = hit_test_bone(ch, view, pointer, self.show_detail_bones)
+                        {
                             if let Some(b) = ch.bone(bid) {
                                 self.pending_drag = Some(PendingDrag::Bone {
                                     char_id: active_id,
@@ -318,12 +343,16 @@ impl CartoonApp {
         }
 
         if response.clicked_by(egui::PointerButton::Primary) {
-            if let (Some(pointer), Some(ch)) = (response.interact_pointer_pos(), self.scene.character(active_id)) {
+            if let (Some(pointer), Some(ch)) = (
+                response.interact_pointer_pos(),
+                self.scene.character(active_id),
+            ) {
                 if self.show_ik {
                     if let Some(ik_idx) = hit_test_ik_handle(ch, view, pointer) {
                         self.selected_bone = ch.ik_chains.get(ik_idx).map(|c| c.lower_id);
                     } else if self.show_bones {
-                        if let Some(bid) = hit_test_bone(ch, view, pointer, self.show_detail_bones) {
+                        if let Some(bid) = hit_test_bone(ch, view, pointer, self.show_detail_bones)
+                        {
                             self.selected_bone = Some(bid);
                         }
                     }
@@ -338,9 +367,10 @@ impl CartoonApp {
         let mut pose_changed = false;
         if response.dragged_by(egui::PointerButton::Primary) {
             if let Some(ik_idx) = self.active_ik_drag {
-                if let (Some(pointer), Some(ch)) =
-                    (response.interact_pointer_pos(), self.scene.character_mut(active_id))
-                {
+                if let (Some(pointer), Some(ch)) = (
+                    response.interact_pointer_pos(),
+                    self.scene.character_mut(active_id),
+                ) {
                     let target_world = view.screen_to_world(pointer);
                     if let Some(chain) = ch.ik_chains.get(ik_idx).cloned() {
                         if solve_two_bone_ik(ch, &chain, target_world) {
@@ -349,9 +379,10 @@ impl CartoonApp {
                     }
                 }
             } else if let Some(bone_id) = self.active_bone_drag {
-                if let (Some(pointer), Some(ch)) =
-                    (response.interact_pointer_pos(), self.scene.character_mut(active_id))
-                {
+                if let (Some(pointer), Some(ch)) = (
+                    response.interact_pointer_pos(),
+                    self.scene.character_mut(active_id),
+                ) {
                     let target_world = view.screen_to_world(pointer);
                     let target_fk = crate::rig::world_to_char_fk(ch, target_world);
                     let world = solve_fk_local(ch);
@@ -388,24 +419,50 @@ impl CartoonApp {
 
         if response.drag_stopped() {
             match self.pending_drag.take() {
-                Some(PendingDrag::Bone { char_id, bone_id, before_rot, before_pos }) => {
+                Some(PendingDrag::Bone {
+                    char_id,
+                    bone_id,
+                    before_rot,
+                    before_pos,
+                }) => {
                     if let Some(b) = self.scene.character(char_id).and_then(|c| c.bone(bone_id)) {
                         if (b.local.rotation - before_rot).abs() > 1e-4 {
                             self.history.push(EditAction::BonePose {
-                                char_id, bone_id, before_rot, after_rot: b.local.rotation,
-                                before_pos, after_pos: b.local.position,
+                                char_id,
+                                bone_id,
+                                before_rot,
+                                after_rot: b.local.rotation,
+                                before_pos,
+                                after_pos: b.local.position,
                             });
                         }
                     }
                 }
-                Some(PendingDrag::Ik { char_id, upper_id, upper_before, lower_id, lower_before }) => {
+                Some(PendingDrag::Ik {
+                    char_id,
+                    upper_id,
+                    upper_before,
+                    lower_id,
+                    lower_before,
+                }) => {
                     if let Some(ch) = self.scene.character(char_id) {
-                        let ua = ch.bone(upper_id).map(|b| b.local.rotation).unwrap_or(upper_before);
-                        let la = ch.bone(lower_id).map(|b| b.local.rotation).unwrap_or(lower_before);
+                        let ua = ch
+                            .bone(upper_id)
+                            .map(|b| b.local.rotation)
+                            .unwrap_or(upper_before);
+                        let la = ch
+                            .bone(lower_id)
+                            .map(|b| b.local.rotation)
+                            .unwrap_or(lower_before);
                         if (ua - upper_before).abs() > 1e-4 || (la - lower_before).abs() > 1e-4 {
                             self.history.push(EditAction::IkPose {
-                                char_id, upper_id, upper_before, upper_after: ua,
-                                lower_id, lower_before, lower_after: la,
+                                char_id,
+                                upper_id,
+                                upper_before,
+                                upper_after: ua,
+                                lower_id,
+                                lower_before,
+                                lower_after: la,
                             });
                         }
                     }
@@ -424,7 +481,11 @@ impl CartoonApp {
 }
 
 fn world_to_bone_local(wt: &WorldTransform, p: Vec2f) -> Vec2f {
-    let px = if wt.flip_x { 2.0 * wt.origin_x - p.x } else { p.x };
+    let px = if wt.flip_x {
+        2.0 * wt.origin_x - p.x
+    } else {
+        p.x
+    };
     let dx = (px - wt.position.x) / wt.scale.x.max(0.01);
     let dy = (p.y - wt.position.y) / wt.scale.y.max(0.01);
     let (s, c) = (-wt.rotation).sin_cos();

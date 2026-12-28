@@ -12,7 +12,7 @@ use std::time::Instant;
 use eframe::egui::{self, Vec2};
 
 use crate::anim::{AnimationClip, Easing, Keyframe};
-use crate::export::{apply_character_clips, export_mp4_multi, ExportConfig};
+use crate::export::{apply_character_clips, ExportConfig};
 use crate::history::{EditAction, History};
 use crate::model::{demo_scene, Character, PropKind, Scene, Vec2f};
 use crate::renderer::TextureCache;
@@ -66,9 +66,23 @@ impl ExportPreset {
 
 /// Pending drag snapshot for batched single-step Undo/Redo.
 pub(super) enum PendingDrag {
-    Bone { char_id: u32, bone_id: u32, before_rot: f32, before_pos: Vec2f },
-    Ik { char_id: u32, upper_id: u32, upper_before: f32, lower_id: u32, lower_before: f32 },
-    Sprite { sprite_id: u32, before_offset: Vec2f },
+    Bone {
+        char_id: u32,
+        bone_id: u32,
+        before_rot: f32,
+        before_pos: Vec2f,
+    },
+    Ik {
+        char_id: u32,
+        upper_id: u32,
+        upper_before: f32,
+        lower_id: u32,
+        lower_before: f32,
+    },
+    Sprite {
+        sprite_id: u32,
+        before_offset: Vec2f,
+    },
 }
 
 pub struct CartoonApp {
@@ -123,8 +137,14 @@ pub struct CartoonApp {
     pub(super) selected_easing: Easing,
     pub(super) last_tick: Option<Instant>,
 
-    // Undo / Redo history
+    // Undo / Redo history & project safety
     pub(super) history: History,
+    pub(super) dirty: bool,
+    pub(super) last_autosave: Instant,
+    pub(super) show_close_confirm: bool,
+    pub(super) recovery_candidate: Option<PathBuf>,
+    pub(super) export_cancel: Arc<std::sync::atomic::AtomicBool>,
+    pub(super) framing_override: Option<crate::model::FramingMode>,
 
     // Save / Load & MP4 Export
     pub(super) project_path: String,
@@ -185,6 +205,14 @@ impl Default for CartoonApp {
             selected_easing: Easing::Smooth,
             last_tick: None,
             history: History::default(),
+            dirty: false,
+            last_autosave: Instant::now(),
+            show_close_confirm: false,
+            recovery_candidate: crate::project::has_recovery_file(std::path::Path::new(
+                "my_cartoon.cartoon.json",
+            )),
+            export_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            framing_override: None,
             project_path: "my_cartoon.cartoon.json".into(),
             export_path: "cartoon_export.mp4".into(),
             export_preset: ExportPreset::Hd720p,
@@ -202,6 +230,8 @@ impl eframe::App for CartoonApp {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         self.poll_export_status(ctx);
         self.handle_shortcuts(ctx);
+        self.handle_close_guard(ctx);
+        self.maybe_autosave();
         self.advance_playback(ctx);
 
         self.top_bar(ctx);
@@ -209,18 +239,123 @@ impl eframe::App for CartoonApp {
         self.right_panel(ctx);
         self.bottom_timeline(ctx);
         self.center_viewport(ctx);
+        self.draw_safety_dialogs(ctx);
     }
 }
 
 impl CartoonApp {
+    fn handle_close_guard(&mut self, ctx: &egui::Context) {
+        if self.dirty && ctx.input(|i| i.viewport().close_requested()) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.show_close_confirm = true;
+        }
+    }
+
+    fn maybe_autosave(&mut self) {
+        if self.dirty && self.last_autosave.elapsed().as_secs() >= 30 {
+            let p = PathBuf::from(self.project_path.trim());
+            let autosave_path = crate::project::autosave_path_for(&p);
+            let proj = crate::project::ProjectFile::new_multi(
+                self.scene.clone(),
+                self.clips.clone(),
+                self.active_char_id,
+                self.duration,
+            );
+            if let Ok(json) = proj.to_json_pretty() {
+                let _ = std::fs::write(&autosave_path, json);
+            }
+            self.last_autosave = Instant::now();
+        }
+    }
+
+    fn draw_safety_dialogs(&mut self, ctx: &egui::Context) {
+        if let Some(rec_path) = self.recovery_candidate.clone() {
+            egui::Window::new("Recovery Available")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "An autosave recovery file was found:\n{}",
+                        rec_path.display()
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Recover").clicked() {
+                            if let Ok(proj) = crate::project::load_project(&rec_path) {
+                                self.duration = proj.max_duration();
+                                self.clips = proj.resolve_clips();
+                                self.scene = proj.scene;
+                                if let Some(first) = self.scene.characters.first() {
+                                    self.active_char_id = first.id;
+                                    self.selected_bone = first.bones.first().map(|b| b.id);
+                                }
+                                self.dirty = true;
+                                self.status_msg = Some((
+                                    "Recovered unsaved session from autosave!".into(),
+                                    false,
+                                ));
+                            }
+                            self.recovery_candidate = None;
+                        }
+                        if ui.button("Discard").clicked() {
+                            let _ = std::fs::remove_file(&rec_path);
+                            self.recovery_candidate = None;
+                        }
+                    });
+                });
+        }
+
+        if self.show_close_confirm {
+            egui::Window::new("Unsaved Changes")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("You have unsaved changes. Save before closing?");
+                    ui.horizontal(|ui| {
+                        if ui.button("Save & Close").clicked() {
+                            let path = PathBuf::from(self.project_path.trim());
+                            let project = crate::project::ProjectFile::new_multi(
+                                self.scene.clone(),
+                                self.clips.clone(),
+                                self.active_char_id,
+                                self.duration,
+                            );
+                            if crate::project::save_project(&path, &project).is_ok() {
+                                self.dirty = false;
+                                self.show_close_confirm = false;
+                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            }
+                        }
+                        if ui.button("Discard & Close").clicked() {
+                            self.dirty = false;
+                            self.show_close_confirm = false;
+                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.show_close_confirm = false;
+                        }
+                    });
+                });
+        }
+    }
+
     pub(super) fn perform_undo(&mut self) {
-        if let Some(label) = self.history.undo(&mut self.scene, &mut self.clips, self.duration) {
+        if let Some(label) = self
+            .history
+            .undo(&mut self.scene, &mut self.clips, self.duration)
+        {
+            self.dirty = true;
             self.status_msg = Some((format!("Undo: {label}"), false));
         }
     }
 
     pub(super) fn perform_redo(&mut self) {
-        if let Some(label) = self.history.redo(&mut self.scene, &mut self.clips, self.duration) {
+        if let Some(label) = self
+            .history
+            .redo(&mut self.scene, &mut self.clips, self.duration)
+        {
+            self.dirty = true;
             self.status_msg = Some((format!("Redo: {label}"), false));
         }
     }
@@ -294,13 +429,11 @@ impl CartoonApp {
     pub(super) fn active_clip_mut(&mut self) -> &mut AnimationClip {
         let dur = self.duration.max(0.5);
         let fps = self.fps;
-        self.clips
-            .entry(self.active_char_id)
-            .or_insert_with(|| {
-                let mut c = AnimationClip::new("Track", dur);
-                c.fps = fps;
-                c
-            })
+        self.clips.entry(self.active_char_id).or_insert_with(|| {
+            let mut c = AnimationClip::new("Track", dur);
+            c.fps = fps;
+            c
+        })
     }
 
     pub(super) fn sync_clip_durations(&mut self) {
@@ -369,22 +502,53 @@ impl CartoonApp {
             .get(&self.active_char_id)
             .and_then(|c| c.audio_path.clone())
             .or_else(|| clips.values().find_map(|c| c.audio_path.clone()));
+        self.export_cancel
+            .store(false, std::sync::atomic::Ordering::Relaxed);
+        let cancel_flag = Arc::clone(&self.export_cancel);
+        let framing_override = self.framing_override;
+        let proj_dir = PathBuf::from(self.project_path.trim())
+            .parent()
+            .filter(|p| !p.as_os_str().is_empty())
+            .map(PathBuf::from);
         let status = Arc::clone(&self.export_status);
         let exporting = Arc::clone(&self.exporting);
-        self.status_msg = Some((format!("Rendering {} ({}x{})...", out.display(), w, h), false));
+        self.status_msg = Some((
+            format!("Rendering {} ({}x{})...", out.display(), w, h),
+            false,
+        ));
 
         thread::spawn(move || {
-            let res = export_mp4_multi(
+            let opts = crate::export::ExportOptions {
+                project_dir: proj_dir,
+                framing_override,
+                cancel: Some(cancel_flag),
+                ..Default::default()
+            };
+            let res = crate::export::export_mp4_verified(
                 &scene,
                 &clips,
                 duration,
                 audio.as_deref(),
                 &out,
-                &ExportConfig { width: w, height: h, fps },
+                &ExportConfig {
+                    width: w,
+                    height: h,
+                    fps,
+                },
+                &opts,
             );
             if let Ok(mut st) = status.lock() {
                 *st = Some(match res {
-                    Ok(frames) => (format!("Exported {} frames -> {}", frames, out.display()), false),
+                    Ok(v) => (
+                        format!(
+                            "Verified {} frames ({:.2}s) -> {} ({}ms)",
+                            v.verification.actual_frames,
+                            v.verification.actual_duration_sec,
+                            out.display(),
+                            v.elapsed_ms
+                        ),
+                        false,
+                    ),
                     Err(e) => (format!("Export error: {e}"), true),
                 });
             }

@@ -22,7 +22,11 @@ impl CartoonApp {
                     }
                     ui.separator();
 
-                    let play_label = if self.playing { "⏸ Pause" } else { "▶ Play" };
+                    let play_label = if self.playing {
+                        "⏸ Pause"
+                    } else {
+                        "▶ Play"
+                    };
                     if ui.button(play_label).clicked() && self.has_any_animation() {
                         if !self.playing && self.current_time >= self.duration - 0.01 {
                             self.current_time = 0.0;
@@ -43,7 +47,10 @@ impl CartoonApp {
                     }
                     ui.checkbox(&mut self.looping, "Loop");
                     let frame = (self.current_time * self.fps).round() as i32;
-                    ui.monospace(format!("{:.2}s/{:.2}s F{}", self.current_time, self.duration, frame));
+                    ui.monospace(format!(
+                        "{:.2}s/{:.2}s F{}",
+                        self.current_time, self.duration, frame
+                    ));
 
                     ui.separator();
                     if ui.button("◆ Key").clicked() {
@@ -87,10 +94,18 @@ impl CartoonApp {
                     ui.checkbox(&mut self.auto_key, "Auto");
 
                     ui.separator();
-                    if ui.small_button("Wave").clicked() { self.load_preset(demo_wave_clip); }
-                    if ui.small_button("Walk").clicked() { self.load_preset(demo_walk_clip); }
-                    if ui.small_button("Talk").clicked() { self.load_preset(demo_talk_clip); }
-                    if ui.small_button("Jump").clicked() { self.load_preset(demo_jump_clip); }
+                    if ui.small_button("Wave").clicked() {
+                        self.load_preset(demo_wave_clip);
+                    }
+                    if ui.small_button("Walk").clicked() {
+                        self.load_preset(demo_walk_clip);
+                    }
+                    if ui.small_button("Talk").clicked() {
+                        self.load_preset(demo_talk_clip);
+                    }
+                    if ui.small_button("Jump").clicked() {
+                        self.load_preset(demo_jump_clip);
+                    }
                     if ui.small_button("Clear").clicked() {
                         self.playing = false;
                         if let Some(c) = self.clips.get_mut(&self.active_char_id) {
@@ -124,7 +139,11 @@ impl CartoonApp {
             Pos2::new(rect.right() - 10.0, rect.bottom() - 4.0),
         );
         painter.rect_filled(track_rect, 6.0, Color32::from_rgb(32, 36, 44));
-        painter.rect_stroke(track_rect, 6.0, Stroke::new(1.0_f32, Color32::from_rgb(66, 74, 88)));
+        painter.rect_stroke(
+            track_rect,
+            6.0,
+            Stroke::new(1.0_f32, Color32::from_rgb(66, 74, 88)),
+        );
 
         let time_to_x = |t: f32| {
             track_rect.left() + (t / self.duration.max(0.1)).clamp(0.0, 1.0) * track_rect.width()
@@ -147,7 +166,10 @@ impl CartoonApp {
                 for kf in &clip.keyframes {
                     let x = time_to_x(kf.time);
                     painter.line_segment(
-                        [Pos2::new(x, track_rect.top() + 4.0), Pos2::new(x, track_rect.top() + 13.0)],
+                        [
+                            Pos2::new(x, track_rect.top() + 4.0),
+                            Pos2::new(x, track_rect.top() + 13.0),
+                        ],
                         Stroke::new(2.0_f32, Color32::from_rgba_unmultiplied(140, 160, 190, 120)),
                     );
                 }
@@ -159,7 +181,10 @@ impl CartoonApp {
             for ev in &active_clip.mouth_events {
                 let x = time_to_x(ev.time);
                 painter.line_segment(
-                    [Pos2::new(x, track_rect.bottom() - 8.0), Pos2::new(x, track_rect.bottom() - 2.0)],
+                    [
+                        Pos2::new(x, track_rect.bottom() - 8.0),
+                        Pos2::new(x, track_rect.bottom() - 2.0),
+                    ],
                     Stroke::new(2.0_f32, Color32::from_rgb(245, 132, 184)),
                 );
             }
@@ -188,7 +213,10 @@ impl CartoonApp {
 
         let px = time_to_x(self.current_time);
         painter.line_segment(
-            [Pos2::new(px, track_rect.top()), Pos2::new(px, track_rect.bottom())],
+            [
+                Pos2::new(px, track_rect.top()),
+                Pos2::new(px, track_rect.bottom()),
+            ],
             Stroke::new(2.2_f32, Color32::from_rgb(255, 98, 72)),
         );
     }

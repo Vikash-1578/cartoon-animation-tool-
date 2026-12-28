@@ -86,7 +86,8 @@ impl SpriteMesh {
         self.bind_bone_transforms.remove(&bone_id);
         for v in &mut self.vertices {
             let prev_len = v.weights.len();
-            v.weights.retain(|w| w.bone_id != bone_id && w.weight.is_finite() && w.weight > 0.0);
+            v.weights
+                .retain(|w| w.bone_id != bone_id && w.weight.is_finite() && w.weight > 0.0);
             if v.weights.len() != prev_len {
                 normalize_weights(&mut v.weights);
             }
@@ -130,7 +131,9 @@ pub fn solve_rest_fk_local(character: &Character) -> HashMap<u32, WorldTransform
             Some(pid) => solve_one(pid, root, by_id, solved, visiting),
             None => root,
         };
-        let rot = bone.rest_rotation.clamp(bone.min_rotation, bone.max_rotation);
+        let rot = bone
+            .rest_rotation
+            .clamp(bone.min_rotation, bone.max_rotation);
         let wt = parent_wt.combine(bone.rest_position, rot, Vec2f::ONE);
         visiting.remove(&id);
         solved.insert(id, wt);
@@ -194,8 +197,16 @@ fn inverse_transform_local(wt: &WorldTransform, p: Vec2f) -> Vec2f {
     let (sin, cos) = wt.rotation.sin_cos();
     let rx = dx * cos + dy * sin;
     let ry = -dx * sin + dy * cos;
-    let sx = if wt.scale.x.abs() > 1e-5 { wt.scale.x } else { 1.0 };
-    let sy = if wt.scale.y.abs() > 1e-5 { wt.scale.y } else { 1.0 };
+    let sx = if wt.scale.x.abs() > 1e-5 {
+        wt.scale.x
+    } else {
+        1.0
+    };
+    let sy = if wt.scale.y.abs() > 1e-5 {
+        wt.scale.y
+    } else {
+        1.0
+    };
     Vec2f::new(rx / sx, ry / sy)
 }
 
@@ -251,7 +262,11 @@ pub fn auto_bind_weights(
                     scale: Vec2f::ONE,
                 },
             );
-            Some((b.id, wt.transform_point(Vec2f::ZERO), wt.tip(b.length.max(0.001))))
+            Some((
+                b.id,
+                wt.transform_point(Vec2f::ZERO),
+                wt.tip(b.length.max(0.001)),
+            ))
         })
         .collect();
 
@@ -277,7 +292,11 @@ pub fn auto_bind_weights(
             })
             .collect();
 
-        influences.sort_by(|a, b| b.weight.partial_cmp(&a.weight).unwrap_or(std::cmp::Ordering::Equal));
+        influences.sort_by(|a, b| {
+            b.weight
+                .partial_cmp(&a.weight)
+                .unwrap_or(std::cmp::Ordering::Equal)
+        });
         influences.truncate(4);
         normalize_weights(&mut influences);
         v.weights = influences;
@@ -310,9 +329,10 @@ pub fn deform_mesh_world(
             if !bw.weight.is_finite() || bw.weight <= 0.0 {
                 continue;
             }
-            let (Some(rest_wt), Some(curr_wt)) =
-                (rest_local_fk.get(&bw.bone_id), current_world.get(&bw.bone_id))
-            else {
+            let (Some(rest_wt), Some(curr_wt)) = (
+                rest_local_fk.get(&bw.bone_id),
+                current_world.get(&bw.bone_id),
+            ) else {
                 continue;
             };
             let local_in_bone = inverse_transform_local(rest_wt, rest_char_pos);
@@ -329,7 +349,11 @@ pub fn deform_mesh_world(
             // Safe fallback if all bound bones were deleted or weights are empty
             let fallback = if let Some(bid) = sprite.bone_id {
                 if let Some(wt) = current_world.get(&bid) {
-                    wt.transform_point(vertex_to_sprite_parent_local(v.rest_local, sprite, sprite_size))
+                    wt.transform_point(vertex_to_sprite_parent_local(
+                        v.rest_local,
+                        sprite,
+                        sprite_size,
+                    ))
                 } else {
                     rest_char_to_world(character, char_scale, rest_char_pos)
                 }
@@ -461,20 +485,57 @@ mod tests {
         for v in &mesh.vertices {
             assert!(!v.weights.is_empty() && v.weights.len() <= 4);
             let sum: f32 = v.weights.iter().map(|w| w.weight).sum();
-            assert!((sum - 1.0).abs() < 1e-4, "Weights must sum to 1.0, got {sum}");
+            assert!(
+                (sum - 1.0).abs() < 1e-4,
+                "Weights must sum to 1.0, got {sum}"
+            );
         }
 
         // Left-most vertex (x=0) must be dominated by UpperArm (bone 1)
-        let left_v = mesh.vertices.iter().find(|v| (v.uv.x - 0.0).abs() < 1e-5).unwrap();
-        let w1_left = left_v.weights.iter().find(|w| w.bone_id == 1).map(|w| w.weight).unwrap_or(0.0);
-        let w2_left = left_v.weights.iter().find(|w| w.bone_id == 2).map(|w| w.weight).unwrap_or(0.0);
-        assert!(w1_left > w2_left, "Left vertex should favor bone 1 ({w1_left} vs {w2_left})");
+        let left_v = mesh
+            .vertices
+            .iter()
+            .find(|v| (v.uv.x - 0.0).abs() < 1e-5)
+            .unwrap();
+        let w1_left = left_v
+            .weights
+            .iter()
+            .find(|w| w.bone_id == 1)
+            .map(|w| w.weight)
+            .unwrap_or(0.0);
+        let w2_left = left_v
+            .weights
+            .iter()
+            .find(|w| w.bone_id == 2)
+            .map(|w| w.weight)
+            .unwrap_or(0.0);
+        assert!(
+            w1_left > w2_left,
+            "Left vertex should favor bone 1 ({w1_left} vs {w2_left})"
+        );
 
         // Right-most vertex (x=200) must be dominated by Forearm (bone 2)
-        let right_v = mesh.vertices.iter().find(|v| (v.uv.x - 1.0).abs() < 1e-5).unwrap();
-        let w1_right = right_v.weights.iter().find(|w| w.bone_id == 1).map(|w| w.weight).unwrap_or(0.0);
-        let w2_right = right_v.weights.iter().find(|w| w.bone_id == 2).map(|w| w.weight).unwrap_or(0.0);
-        assert!(w2_right > w1_right, "Right vertex should favor bone 2 ({w2_right} vs {w1_right})");
+        let right_v = mesh
+            .vertices
+            .iter()
+            .find(|v| (v.uv.x - 1.0).abs() < 1e-5)
+            .unwrap();
+        let w1_right = right_v
+            .weights
+            .iter()
+            .find(|w| w.bone_id == 1)
+            .map(|w| w.weight)
+            .unwrap_or(0.0);
+        let w2_right = right_v
+            .weights
+            .iter()
+            .find(|w| w.bone_id == 2)
+            .map(|w| w.weight)
+            .unwrap_or(0.0);
+        assert!(
+            w2_right > w1_right,
+            "Right vertex should favor bone 2 ({w2_right} vs {w1_right})"
+        );
     }
 
     #[test]
@@ -505,17 +566,38 @@ mod tests {
 
         // Midpoint vertex at elbow (uv = (0.5, 0.5)) should stay close to elbow pivot (100, 0)
         // and bend smoothly downward compared to rest pose.
-        let mid_idx = mesh.vertices.iter().position(|v| (v.uv.x - 0.5).abs() < 1e-4 && (v.uv.y - 0.5).abs() < 1e-4).unwrap();
-        let right_idx = mesh.vertices.iter().position(|v| (v.uv.x - 1.0).abs() < 1e-4 && (v.uv.y - 0.5).abs() < 1e-4).unwrap();
-        let left_idx = mesh.vertices.iter().position(|v| (v.uv.x - 0.0).abs() < 1e-4 && (v.uv.y - 0.5).abs() < 1e-4).unwrap();
+        let mid_idx = mesh
+            .vertices
+            .iter()
+            .position(|v| (v.uv.x - 0.5).abs() < 1e-4 && (v.uv.y - 0.5).abs() < 1e-4)
+            .unwrap();
+        let right_idx = mesh
+            .vertices
+            .iter()
+            .position(|v| (v.uv.x - 1.0).abs() < 1e-4 && (v.uv.y - 0.5).abs() < 1e-4)
+            .unwrap();
+        let left_idx = mesh
+            .vertices
+            .iter()
+            .position(|v| (v.uv.x - 0.0).abs() < 1e-4 && (v.uv.y - 0.5).abs() < 1e-4)
+            .unwrap();
 
         let p_mid = bent_out[mid_idx];
         let p_right = bent_out[right_idx];
         let p_left = bent_out[left_idx];
 
-        assert!((p_mid.x - 100.0).abs() < 5.0 && p_mid.y.abs() < 5.0, "Midpoint drifted: {p_mid:?}");
-        assert!(p_right.y > 70.0, "Tip of forearm should swing down +Y when bent 90 deg, got {p_right:?}");
-        assert!(p_left.x.abs() < 5.0 && p_left.y.abs() < 5.0, "Shoulder end should stay anchored: {p_left:?}");
+        assert!(
+            (p_mid.x - 100.0).abs() < 5.0 && p_mid.y.abs() < 5.0,
+            "Midpoint drifted: {p_mid:?}"
+        );
+        assert!(
+            p_right.y > 70.0,
+            "Tip of forearm should swing down +Y when bent 90 deg, got {p_right:?}"
+        );
+        assert!(
+            p_left.x.abs() < 5.0 && p_left.y.abs() < 5.0,
+            "Shoulder end should stay anchored: {p_left:?}"
+        );
 
         // Deleting a bound bone must never panic and falls back cleanly
         ch.delete_bone(2);
