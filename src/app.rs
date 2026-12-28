@@ -1212,6 +1212,18 @@ impl CartoonApp {
                     zoom: self.zoom,
                 };
 
+                let time_sec = if self.playing {
+                    self.current_time
+                } else {
+                    ctx.input(|i| i.time as f32)
+                };
+                // Keep animated fire/steam/clouds alive in editor for animated scenes
+                if self.scene.place == PlaceKind::JungleVillage
+                    || self.scene.props.iter().any(|p| matches!(p.kind, PropKind::Chulha | PropKind::ClayPot))
+                {
+                    ctx.request_repaint_after(std::time::Duration::from_millis(50));
+                }
+
                 let painter = ui.painter_at(rect);
                 draw_scene(
                     ctx,
@@ -1219,6 +1231,7 @@ impl CartoonApp {
                     rect,
                     &self.scene,
                     &draw_view,
+                    time_sec,
                     &mut self.tex_cache,
                     Some(self.active_char_id),
                     self.show_bones,

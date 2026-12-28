@@ -1,5 +1,6 @@
 mod anim;
 mod app;
+mod draw_list;
 mod export;
 mod lipsync;
 mod model;
