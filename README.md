@@ -1,20 +1,22 @@
-# Cartoon Maker Pro (Rust 2D Studio)
+# Cartoon Studio v0.2 (Rust 2D Animation Tool)
 
-A fast, lightweight **2D skeletal cartoon animation studio** written in **Rust** (`eframe`/`egui` + `serde_json` + pure-Rust SDF software renderer + `ffmpeg` MP4 export).
+A fast, lightweight **general-purpose 2D cartoon creation & rigging studio** written in **Rust** (`eframe`/`egui` + `image` + `serde_json` + `ffmpeg` MP4 export) — inspired by **Blender 2D (Grease Pencil), Moho, and Spine**.
 
 ![Demo Cartoon Frame](demo_frame.png)
 
-## Features
-- **Full 23-Bone Skeletal Rig:** Head, Torso, Hip, Arms, Legs, Palms, and **10 individually articulated fingers** (Thumb, Index, Middle, Ring, Pinky).
-- **Anatomical Joint Limits & Pinned Neck:** Elbows and knees only bend in the correct direction; the head stays locked to the neck socket.
-- **Two-Bone IK Solver:** Drag the green rings on hands or feet directly in the viewport to bend the entire arm or leg automatically (works with scaling and horizontal flip).
-- **Two-Pass Smooth Limb Rendering:** Seamless elbows, knees, and wrists with zero dark circle seams.
-- **Multi-Character Studio:** Built-in presets (**Chintu**, **Meera**, **Raju**), custom colors, **5 hair styles** (`Short`, `Spiky`, `Ponytail`, `Curly`, `Cap`), scale, flip X, and speech bubbles (live viewport).
-- **Places & Props:** **5 backgrounds** (`Sunny Park`, `Sunset City`, `Night Forest`, `Classroom`, `Clean Studio`) and **6 props** (`Tree`, `Bush`, `House`, `Balloon`, `Bench`, `Lamp Post`).
-- **Animation Timeline:** Play/Pause/Stop/Loop, scrubber, diamond keyframes, Auto-Key, easing (`Smooth`, `Linear`, `Ease In`, `Ease Out`), and **4 presets** (`Wave`, `Walk`, `Talk`, `Jump`).
-- **Automatic Lip-Sync:** Generate mouth visemes from Hindi/Hinglish/English dialogue text or from 8-bit/16-bit PCM `.wav` audio.
-- **JSON Save/Load:** Save and reload full scenes, poses, and animations as `.cartoon.json` (see `demo_scene.cartoon.json`).
-- **Headless MP4 Export (GUI & CLI):** Pure-Rust anti-aliased renderer piped directly into `ffmpeg` (`H.264 yuv420p`) for `720p`, `1080p`, and vertical `9:16` Shorts/Reels.
+## Tool Modes & Features
+- **Blender-Style Mode Switcher:** `Pose / IK` | `Draw` (freehand vector strokes, attachable to ANY bone!) | `Erase` | `Move Sprite`
+- **Custom Artwork Import (PNG / JPG):**
+  - Import ANY painted background image (`Set BG`).
+  - Import ANY transparent PNG cutout sprite (head, torso, arm, prop, hand, animal part) and **attach it directly to any bone** with live Offset, Rotation, Scale, Opacity, Z-Order, and Flip X.
+  - Toggle `Show Built-in Body Shapes` off or click **`New Blank`** to build 100% original cartoons from scratch!
+- **Custom Bone Armature Builder:** `+ Child Bone`, `+ Root Bone`, `Delete`, Rename, custom Length, Pin to Parent Socket, and editable Min/Max Joint Angle Limits.
+- **Full 23-Bone Starter Rig + Two-Bone IK:** Drag the green rings on hands/feet to bend arms & legs automatically (supports scale & flip X) + two-pass smooth joints.
+- **Freehand Grease Pencil Drawing:** Draw directly on the canvas or onto a selected bone (moves with the bone during animation!), `Ctrl+Z` undo, Erase tool.
+- **Multi-Character, Places & Props:** Built-in presets, 6 places (incl. `Jungle Village`), 10 props (incl. `Hut`, `Chulha + Fire`, `Matka + Steam`), outfits, expressions, and speech bubbles.
+- **Animation Timeline:** Play/Pause/Stop/Loop, scrubber, diamond keyframes, Auto-Key, easing, and `Wave` / `Walk` / `Talk` / `Jump` presets.
+- **Automatic Lip-Sync:** Text-to-Lip-Sync (Hindi/Hinglish/English) + 8-bit/16-bit PCM `.wav` analysis (muxed into MP4!).
+- **Headless MP4 Export (GUI & CLI):** Renders custom BG images + PNG sprites + freehand strokes + animations straight to `H.264 yuv420p` `.mp4` (`720p`, `1080p`, `9:16 Shorts`).
 
 ## Requirements
 - Rust (`cargo` / `rustc`)

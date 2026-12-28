@@ -485,6 +485,101 @@ impl Character {
         visit(self, None, 0, &mut out);
         out
     }
+
+    pub fn next_bone_id(&self) -> u32 {
+        self.bones.iter().map(|b| b.id).max().unwrap_or(0) + 1
+    }
+
+    /// Adds a custom bone (Blender Armature style) parented to `parent_id` (or root if `None`).
+    pub fn add_custom_bone(&mut self, name: &str, parent_id: Option<u32>, length: f32) -> u32 {
+        let id = self.next_bone_id();
+        let attach_pos = parent_id
+            .and_then(|pid| self.bone(pid))
+            .map(|pb| Vec2f::new(pb.length, 0.0))
+            .unwrap_or(Vec2f::ZERO);
+        let rest_rot = if parent_id.is_none() {
+            -std::f32::consts::FRAC_PI_2
+        } else {
+            0.0
+        };
+        let bone = Bone {
+            id,
+            name: name.to_string(),
+            parent: parent_id,
+            local: Transform2D {
+                position: attach_pos,
+                rotation: rest_rot,
+                scale: Vec2f::ONE,
+            },
+            length: length.clamp(10.0, 220.0),
+            rest_position: attach_pos,
+            rest_rotation: rest_rot,
+            min_rotation: rest_rot - std::f32::consts::PI,
+            max_rotation: rest_rot + std::f32::consts::PI,
+            pin_position: parent_id.is_some(),
+            attachments: Vec::new(),
+        };
+        self.bones.push(bone);
+        id
+    }
+
+    /// Removes a bone and cleanly re-parents its direct children to the deleted bone's parent.
+    pub fn delete_bone(&mut self, bone_id: u32) -> bool {
+        if self.bones.len() <= 1 {
+            return false;
+        }
+        let Some(pos) = self.bones.iter().position(|b| b.id == bone_id) else {
+            return false;
+        };
+        let removed_parent = self.bones[pos].parent;
+        self.bones.remove(pos);
+        for b in &mut self.bones {
+            if b.parent == Some(bone_id) {
+                b.parent = removed_parent;
+            }
+        }
+        true
+    }
+}
+
+/// A freehand vector drawing stroke (Blender Grease Pencil style).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Stroke2D {
+    pub id: u32,
+    /// `None` = drawn in world canvas space; `Some(bone_id)` = moves & rotates with that bone!
+    pub bone_id: Option<u32>,
+    /// Character owning the bone if `bone_id` is `Some`.
+    #[serde(default)]
+    pub character_id: Option<u32>,
+    pub color: ColorRgba,
+    pub thickness: f32,
+    pub points: Vec<Vec2f>,
+    #[serde(default)]
+    pub z_order: i32,
+}
+
+/// A user-imported custom PNG/JPEG sprite cutout (character part, prop, painted artwork, etc.).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SpriteLayer {
+    pub id: u32,
+    pub name: String,
+    pub path: String,
+    /// `None` = free world layer; `Some(bone_id)` = parented directly to that bone!
+    pub bone_id: Option<u32>,
+    #[serde(default)]
+    pub character_id: Option<u32>,
+    pub offset: Vec2f,
+    /// Local rotation in radians.
+    pub rotation: f32,
+    pub scale: f32,
+    #[serde(default)]
+    pub flip_x: bool,
+    #[serde(default = "default_one")]
+    pub opacity: f32,
+    #[serde(default = "default_true")]
+    pub visible: bool,
+    #[serde(default)]
+    pub z_order: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -501,6 +596,18 @@ pub struct Scene {
     pub props: Vec<Prop>,
     #[serde(default)]
     pub camera: Camera2D,
+    /// Optional custom painted PNG/JPG background image path.
+    #[serde(default)]
+    pub bg_image_path: Option<String>,
+    /// User-imported custom PNG/JPG sprite cutouts (can be attached to any bone!).
+    #[serde(default)]
+    pub sprites: Vec<SpriteLayer>,
+    /// Freehand vector strokes (Grease Pencil style — world or bone-attached!).
+    #[serde(default)]
+    pub strokes: Vec<Stroke2D>,
+    /// When false, skips built-in procedural character shapes so pure custom sprites/drawings shine!
+    #[serde(default = "default_true")]
+    pub show_builtin_shapes: bool,
 }
 
 impl Scene {
@@ -555,12 +662,78 @@ impl Scene {
         self.props.iter().map(|p| p.id).max().unwrap_or(0) + 1
     }
 
+    pub fn next_sprite_id(&self) -> u32 {
+        self.sprites.iter().map(|s| s.id).max().unwrap_or(0) + 1
+    }
+
+    pub fn next_stroke_id(&self) -> u32 {
+        self.strokes.iter().map(|s| s.id).max().unwrap_or(0) + 1
+    }
+
     pub fn character(&self, id: u32) -> Option<&Character> {
         self.characters.iter().find(|c| c.id == id)
     }
 
     pub fn character_mut(&mut self, id: u32) -> Option<&mut Character> {
         self.characters.iter_mut().find(|c| c.id == id)
+    }
+}
+
+/// Creates a completely blank studio scene with a single root bone so the user can build ANY cartoon from scratch!
+pub fn blank_scene() -> Scene {
+    let root_bone = Bone {
+        id: 1,
+        name: "Root Bone".into(),
+        parent: None,
+        local: Transform2D {
+            position: Vec2f::ZERO,
+            rotation: -std::f32::consts::FRAC_PI_2,
+            scale: Vec2f::ONE,
+        },
+        length: 60.0,
+        rest_position: Vec2f::ZERO,
+        rest_rotation: -std::f32::consts::FRAC_PI_2,
+        min_rotation: -std::f32::consts::PI,
+        max_rotation: std::f32::consts::PI,
+        pin_position: false,
+        attachments: vec![],
+    };
+
+    let ch = Character {
+        id: 1,
+        name: "Custom Rig".into(),
+        root_position: Vec2f::new(0.0, 40.0),
+        rest_root_position: Vec2f::new(0.0, 40.0),
+        bones: vec![root_bone],
+        mouth_shape: MouthShape::Smile,
+        blinking: false,
+        scale: 1.0,
+        flip_x: false,
+        hair_style: HairStyle::ShortCap,
+        hair_color: ColorRgba::rgb(48, 38, 52),
+        speech_text: String::new(),
+        show_bubble: false,
+        expression: Expression::Normal,
+        outfit: OutfitKind::Casual,
+        has_mustache: false,
+        has_beard: false,
+        has_bindi: false,
+    };
+
+    Scene {
+        name: "Blank Studio".into(),
+        place: PlaceKind::Studio,
+        sky_top: ColorRgba::rgb(240, 244, 250),
+        sky_bottom: ColorRgba::rgb(220, 226, 236),
+        hill_color: ColorRgba::rgb(200, 208, 220),
+        ground_color: ColorRgba::rgb(184, 192, 206),
+        characters: vec![ch],
+        props: Vec::new(),
+        camera: Camera2D::default(),
+        bg_image_path: None,
+        sprites: Vec::new(),
+        strokes: Vec::new(),
+        show_builtin_shapes: false,
     }
 }
 
@@ -1076,6 +1249,10 @@ pub fn demo_scene() -> Scene {
         characters: vec![chintu],
         props,
         camera: Camera2D::default(),
+        bg_image_path: None,
+        sprites: Vec::new(),
+        strokes: Vec::new(),
+        show_builtin_shapes: true,
     }
 }
 

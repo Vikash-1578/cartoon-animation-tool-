@@ -6,8 +6,9 @@ use std::process::{Command, Stdio};
 use serde::{Deserialize, Serialize};
 
 use crate::anim::{demo_talk_clip, AnimationClip, Easing, Keyframe};
-use crate::export::{render_frame_rgba_at, ExportConfig};
+use crate::export::{render_frame_rgba_cached, ExportConfig};
 use crate::lipsync::generate_text_lipsync;
+use crate::sprites::ImageCache;
 use crate::model::{
     preset_dada, preset_ramesh, preset_sita, Camera2D, ColorRgba, Expression, MouthShape,
     PlaceKind, Prop, PropKind, Scene, Vec2f,
@@ -133,6 +134,7 @@ pub fn export_story_mp4(
         .take()
         .ok_or_else(|| "Could not open ffmpeg stdin".to_string())?;
 
+    let mut cache = ImageCache::default();
     let mut total_written = 0usize;
     let mut global_time = 0.0_f32;
 
@@ -155,7 +157,7 @@ pub fn export_story_mp4(
                 }
             }
 
-            let mut rgba = render_frame_rgba_at(&frame_scene, w, h, global_time + local_t);
+            let mut rgba = render_frame_rgba_cached(&frame_scene, w, h, global_time + local_t, &mut cache);
 
             let mut brightness = 1.0_f32;
             if shot.fade_in > 0.01 && local_t < shot.fade_in {
@@ -255,6 +257,10 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
             },
         ],
         camera: Camera2D::default(),
+        bg_image_path: None,
+        sprites: Vec::new(),
+        strokes: Vec::new(),
+        show_builtin_shapes: true,
     };
 
     // Characters with relaxed natural poses (NOT stiff A-poses!)

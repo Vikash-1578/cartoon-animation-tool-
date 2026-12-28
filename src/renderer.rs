@@ -1,10 +1,41 @@
-use eframe::egui::{self, Color32, Mesh, Painter, Pos2, Rect, Shape, Stroke, Vec2};
+use std::collections::HashMap;
+
+use eframe::egui::{self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions, Vec2};
 
 use crate::model::{
     Attachment, Character, ColorRgba, Expression, HairStyle, MouthShape, OutfitKind, PlaceKind,
-    Prop, PropKind, Scene, ShapeKind, Vec2f,
+    Prop, PropKind, Scene, ShapeKind, SpriteLayer, Stroke2D, Vec2f,
 };
 use crate::rig::{ik_effector_world, solve_fk, WorldTransform, DEFAULT_IK_CHAINS};
+use crate::sprites::load_rgba_image;
+
+/// Lightweight GPU texture cache for live viewport rendering of user-imported PNG/JPG images.
+#[derive(Default)]
+pub struct TextureCache {
+    textures: HashMap<String, Option<TextureHandle>>,
+}
+
+impl TextureCache {
+    pub fn get_or_load(&mut self, ctx: &egui::Context, path: &str) -> Option<&TextureHandle> {
+        let key = path.trim().to_string();
+        if key.is_empty() {
+            return None;
+        }
+        if !self.textures.contains_key(&key) {
+            let handle = load_rgba_image(std::path::Path::new(&key)).ok().map(|rgba| {
+                let size = [rgba.width() as usize, rgba.height() as usize];
+                let color_img = ColorImage::from_rgba_unmultiplied(size, rgba.as_raw());
+                ctx.load_texture(key.clone(), color_img, TextureOptions::LINEAR)
+            });
+            self.textures.insert(key.clone(), handle);
+        }
+        self.textures.get(&key).and_then(|o| o.as_ref())
+    }
+
+    pub fn invalidate(&mut self, path: &str) {
+        self.textures.remove(path.trim());
+    }
+}
 
 fn to_color32(c: ColorRgba) -> Color32 {
     Color32::from_rgba_unmultiplied(c.r, c.g, c.b, c.a)
@@ -34,18 +65,28 @@ impl ViewTransform {
 
 #[allow(clippy::too_many_arguments)]
 pub fn draw_scene(
+    ctx: &egui::Context,
     painter: &Painter,
     rect: Rect,
     scene: &Scene,
     view: &ViewTransform,
+    tex_cache: &mut TextureCache,
     active_char_id: Option<u32>,
     show_bones: bool,
     show_ik: bool,
     selected_bone: Option<u32>,
+    selected_sprite: Option<u32>,
     active_ik: Option<usize>,
     hovered_ik: Option<usize>,
 ) {
     draw_background(painter, rect, scene, view);
+
+    // Optional user-imported custom background artwork (covers entire frame cleanly!)
+    if let Some(ref bg_path) = scene.bg_image_path {
+        if let Some(tex) = tex_cache.get_or_load(ctx, bg_path) {
+            draw_bg_texture(painter, rect, tex);
+        }
+    }
 
     for prop in &scene.props {
         if prop.behind {
@@ -53,33 +94,47 @@ pub fn draw_scene(
         }
     }
 
-    // Soft ground shadows under all characters
+    let mut char_worlds: HashMap<u32, HashMap<u32, WorldTransform>> = HashMap::new();
     for ch in &scene.characters {
-        let shadow_pos =
-            view.world_to_screen(Vec2f::new(ch.root_position.x, ch.root_position.y + 139.0 * ch.scale));
-        let size = Vec2::new(112.0 * view.zoom * ch.scale, 18.0 * view.zoom * ch.scale);
-        painter.add(Shape::ellipse_filled(
-            shadow_pos,
-            size * 0.5,
-            Color32::from_rgba_unmultiplied(18, 42, 20, 72),
-        ));
+        char_worlds.insert(ch.id, solve_fk(ch));
     }
 
-    for character in &scene.characters {
-        let world = solve_fk(character);
-        draw_character_attachments(painter, character, &world, view);
-
-        if character.show_bubble && !character.speech_text.trim().is_empty() {
-            draw_speech_bubble(painter, character, &world, view);
+    if scene.show_builtin_shapes {
+        for ch in &scene.characters {
+            let shadow_pos =
+                view.world_to_screen(Vec2f::new(ch.root_position.x, ch.root_position.y + 139.0 * ch.scale));
+            let size = Vec2::new(112.0 * view.zoom * ch.scale, 18.0 * view.zoom * ch.scale);
+            painter.add(Shape::ellipse_filled(
+                shadow_pos,
+                size * 0.5,
+                Color32::from_rgba_unmultiplied(18, 42, 20, 72),
+            ));
         }
 
-        let is_active_char = active_char_id == Some(character.id);
-        if is_active_char && show_bones {
-            draw_bones(painter, character, &world, view, selected_bone);
+        for character in &scene.characters {
+            if let Some(world) = char_worlds.get(&character.id) {
+                draw_character_attachments(painter, character, world, view);
+                if character.show_bubble && !character.speech_text.trim().is_empty() {
+                    draw_speech_bubble(painter, character, world, view);
+                }
+            }
         }
-        if is_active_char && show_ik {
-            draw_ik_handles(painter, character, &world, view, active_ik, hovered_ik);
+    }
+
+    // User-imported PNG/JPG cutout sprites (sorted by z_order, world or bone-attached!)
+    let mut sprites_sorted: Vec<&SpriteLayer> = scene.sprites.iter().filter(|s| s.visible).collect();
+    sprites_sorted.sort_by_key(|s| s.z_order);
+    for sprite in sprites_sorted {
+        if let Some(tex) = tex_cache.get_or_load(ctx, &sprite.path) {
+            draw_sprite_layer(painter, sprite, tex, &char_worlds, view, selected_sprite == Some(sprite.id));
         }
+    }
+
+    // User-drawn freehand strokes (Grease Pencil style, world or bone-attached!)
+    let mut strokes_sorted: Vec<&Stroke2D> = scene.strokes.iter().collect();
+    strokes_sorted.sort_by_key(|s| s.z_order);
+    for stroke in strokes_sorted {
+        draw_freehand_stroke(painter, stroke, &char_worlds, view);
     }
 
     for prop in &scene.props {
@@ -87,6 +142,123 @@ pub fn draw_scene(
             draw_prop(painter, prop, view);
         }
     }
+
+    // Draw bones & IK handles on top of everything so rigging stays clear and accessible
+    for character in &scene.characters {
+        if active_char_id == Some(character.id) {
+            if let Some(world) = char_worlds.get(&character.id) {
+                if show_bones {
+                    draw_bones(painter, character, world, view, selected_bone);
+                }
+                if show_ik {
+                    draw_ik_handles(painter, character, world, view, active_ik, hovered_ik);
+                }
+            }
+        }
+    }
+}
+
+fn draw_bg_texture(painter: &Painter, rect: Rect, tex: &TextureHandle) {
+    let ts = tex.size_vec2();
+    let src_aspect = (ts.x / ts.y.max(1.0)).max(0.01);
+    let dst_aspect = (rect.width() / rect.height().max(1.0)).max(0.01);
+    let uv = if src_aspect > dst_aspect {
+        let frac = dst_aspect / src_aspect;
+        let pad = (1.0 - frac) * 0.5;
+        Rect::from_min_max(Pos2::new(pad, 0.0), Pos2::new(1.0 - pad, 1.0))
+    } else {
+        let frac = src_aspect / dst_aspect;
+        let pad = (1.0 - frac) * 0.5;
+        Rect::from_min_max(Pos2::new(0.0, pad), Pos2::new(1.0, 1.0 - pad))
+    };
+    painter.image(tex.id(), rect, uv, Color32::WHITE);
+}
+
+fn draw_sprite_layer(
+    painter: &Painter,
+    sprite: &SpriteLayer,
+    tex: &TextureHandle,
+    char_worlds: &HashMap<u32, HashMap<u32, WorldTransform>>,
+    view: &ViewTransform,
+    selected: bool,
+) {
+    let ts = tex.size_vec2();
+    let hw = ts.x * 0.5 * sprite.scale;
+    let hh = ts.y * 0.5 * sprite.scale;
+    let (s, c) = sprite.rotation.sin_cos();
+
+    let local_corners = [
+        Vec2f::new(-hw, -hh),
+        Vec2f::new(hw, -hh),
+        Vec2f::new(hw, hh),
+        Vec2f::new(-hw, hh),
+    ];
+
+    let xform = |p: Vec2f| -> Pos2 {
+        let px = if sprite.flip_x { -p.x } else { p.x };
+        let rx = sprite.offset.x + px * c - p.y * s;
+        let ry = sprite.offset.y + px * s + p.y * c;
+        let world_p = match (sprite.character_id, sprite.bone_id) {
+            (Some(cid), Some(bid)) => char_worlds
+                .get(&cid)
+                .and_then(|w| w.get(&bid))
+                .map(|wt| wt.transform_point(Vec2f::new(rx, ry)))
+                .unwrap_or(Vec2f::new(rx, ry)),
+            _ => Vec2f::new(rx, ry),
+        };
+        view.world_to_screen(world_p)
+    };
+
+    let p0 = xform(local_corners[0]);
+    let p1 = xform(local_corners[1]);
+    let p2 = xform(local_corners[2]);
+    let p3 = xform(local_corners[3]);
+
+    let alpha = (sprite.opacity.clamp(0.0, 1.0) * 255.0) as u8;
+    let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+
+    let mut mesh = Mesh::with_texture(tex.id());
+    mesh.vertices.push(egui::epaint::Vertex { pos: p0, uv: Pos2::new(0.0, 0.0), color: tint });
+    mesh.vertices.push(egui::epaint::Vertex { pos: p1, uv: Pos2::new(1.0, 0.0), color: tint });
+    mesh.vertices.push(egui::epaint::Vertex { pos: p2, uv: Pos2::new(1.0, 1.0), color: tint });
+    mesh.vertices.push(egui::epaint::Vertex { pos: p3, uv: Pos2::new(0.0, 1.0), color: tint });
+    mesh.add_triangle(0, 1, 2);
+    mesh.add_triangle(0, 2, 3);
+    painter.add(Shape::mesh(mesh));
+
+    if selected {
+        painter.add(Shape::closed_line(
+            vec![p0, p1, p2, p3],
+            Stroke::new(2.0_f32, Color32::from_rgb(255, 196, 48)),
+        ));
+    }
+}
+
+fn draw_freehand_stroke(
+    painter: &Painter,
+    stroke: &Stroke2D,
+    char_worlds: &HashMap<u32, HashMap<u32, WorldTransform>>,
+    view: &ViewTransform,
+) {
+    if stroke.points.len() < 2 {
+        return;
+    }
+    let bone_wt = match (stroke.character_id, stroke.bone_id) {
+        (Some(cid), Some(bid)) => char_worlds.get(&cid).and_then(|w| w.get(&bid)),
+        _ => None,
+    };
+    let screen_pts: Vec<Pos2> = stroke
+        .points
+        .iter()
+        .map(|&p| {
+            let wp = bone_wt.map(|wt| wt.transform_point(p)).unwrap_or(p);
+            view.world_to_screen(wp)
+        })
+        .collect();
+    painter.add(Shape::line(
+        screen_pts,
+        Stroke::new((stroke.thickness * view.zoom).max(1.0), to_color32(stroke.color)),
+    ));
 }
 
 /// Hit-tests the 4 IK target handles (hands & feet) of a character.

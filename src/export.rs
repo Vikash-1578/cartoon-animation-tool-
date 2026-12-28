@@ -5,9 +5,10 @@ use std::process::{Command, Stdio};
 use crate::anim::AnimationClip;
 use crate::model::{
     Attachment, Character, ColorRgba, Expression, HairStyle, MouthShape, OutfitKind, PlaceKind,
-    Prop, PropKind, Scene, ShapeKind, Vec2f,
+    Prop, PropKind, Scene, ShapeKind, SpriteLayer, Stroke2D, Vec2f,
 };
 use crate::rig::{solve_fk, WorldTransform};
+use crate::sprites::{sample_bilinear, ImageCache};
 
 #[derive(Debug, Clone)]
 pub struct ExportConfig {
@@ -380,12 +381,26 @@ impl ExportView {
 }
 
 /// Renders one complete frame of `scene` at `(width x height)` into an RGBA buffer.
+#[allow(dead_code)]
 pub fn render_frame_rgba(scene: &Scene, width: u32, height: u32) -> Vec<u8> {
     render_frame_rgba_at(scene, width, height, 0.0)
 }
 
-/// Renders one complete frame at animation time `time_sec` (enables animated fire & rising steam VFX).
+/// Renders one complete frame at animation time `time_sec` (enables animated fire & rising steam VFX,
+/// custom PNG/JPG background, bone-attached sprite cutouts, and freehand Grease Pencil strokes).
+#[allow(dead_code)]
 pub fn render_frame_rgba_at(scene: &Scene, width: u32, height: u32, time_sec: f32) -> Vec<u8> {
+    let mut cache = ImageCache::default();
+    render_frame_rgba_cached(scene, width, height, time_sec, &mut cache)
+}
+
+pub fn render_frame_rgba_cached(
+    scene: &Scene,
+    width: u32,
+    height: u32,
+    time_sec: f32,
+    cache: &mut ImageCache,
+) -> Vec<u8> {
     let mut canvas = Canvas::new(width, height);
     let base_zoom = (width as f32 / 860.0).min(height as f32 / 500.0);
     let view = ExportView {
@@ -397,25 +412,56 @@ pub fn render_frame_rgba_at(scene: &Scene, width: u32, height: u32, time_sec: f3
 
     draw_export_background(&mut canvas, scene, &view, time_sec);
 
+    // Optional user-imported custom background PNG/JPG image
+    if let Some(ref bg_path) = scene.bg_image_path {
+        if let Some(img) = cache.get_or_load(bg_path) {
+            blit_bg_cover(&mut canvas, img);
+        }
+    }
+
     for prop in &scene.props {
         if prop.behind {
             draw_export_prop(&mut canvas, prop, &view, time_sec);
         }
     }
 
+    let mut char_worlds: std::collections::HashMap<u32, std::collections::HashMap<u32, WorldTransform>> =
+        std::collections::HashMap::new();
     for ch in &scene.characters {
-        let (sx, sy) = view.to_px(Vec2f::new(ch.root_position.x, ch.root_position.y + 138.0 * ch.scale));
-        canvas.fill_ellipse(
-            sx,
-            sy,
-            56.0 * view.zoom * ch.scale,
-            9.5 * view.zoom * ch.scale,
-            ColorRgba::rgba(16, 36, 18, 72),
-        );
+        char_worlds.insert(ch.id, solve_fk(ch));
     }
 
-    for ch in &scene.characters {
-        draw_export_character(&mut canvas, ch, &view);
+    if scene.show_builtin_shapes {
+        for ch in &scene.characters {
+            let (sx, sy) = view.to_px(Vec2f::new(ch.root_position.x, ch.root_position.y + 138.0 * ch.scale));
+            canvas.fill_ellipse(
+                sx,
+                sy,
+                56.0 * view.zoom * ch.scale,
+                9.5 * view.zoom * ch.scale,
+                ColorRgba::rgba(16, 36, 18, 72),
+            );
+        }
+
+        for ch in &scene.characters {
+            draw_export_character(&mut canvas, ch, &view);
+        }
+    }
+
+    // Custom imported PNG/JPG cutout sprites (world or bone-attached)
+    let mut sprites_sorted: Vec<&SpriteLayer> = scene.sprites.iter().filter(|s| s.visible).collect();
+    sprites_sorted.sort_by_key(|s| s.z_order);
+    for sprite in sprites_sorted {
+        if let Some(img) = cache.get_or_load(&sprite.path) {
+            blit_sprite_layer(&mut canvas, sprite, img, &char_worlds, &view);
+        }
+    }
+
+    // User-drawn freehand strokes (world or bone-attached)
+    let mut strokes_sorted: Vec<&Stroke2D> = scene.strokes.iter().collect();
+    strokes_sorted.sort_by_key(|s| s.z_order);
+    for stroke in strokes_sorted {
+        draw_export_stroke(&mut canvas, stroke, &char_worlds, &view);
     }
 
     for prop in &scene.props {
@@ -425,7 +471,7 @@ pub fn render_frame_rgba_at(scene: &Scene, width: u32, height: u32, time_sec: f3
     }
 
     // Main layered foreground jungle canopy in top corners for cinematic frame depth!
-    if scene.place == PlaceKind::JungleVillage {
+    if scene.place == PlaceKind::JungleVillage && scene.bg_image_path.is_none() {
         let leaf_dark = ColorRgba::rgb(34, 92, 42);
         let leaf_mid = ColorRgba::rgb(52, 128, 52);
         let leaf_hi = ColorRgba::rgb(96, 174, 68);
@@ -441,6 +487,131 @@ pub fn render_frame_rgba_at(scene: &Scene, width: u32, height: u32, time_sec: f3
     }
 
     canvas.pixels
+}
+
+fn blit_bg_cover(canvas: &mut Canvas, img: &image::RgbaImage) {
+    let cw = canvas.width as f32;
+    let ch = canvas.height as f32;
+    let src_aspect = (img.width() as f32 / img.height().max(1) as f32).max(0.01);
+    let dst_aspect = (cw / ch.max(1.0)).max(0.01);
+
+    let (u0, u_span, v0, v_span) = if src_aspect > dst_aspect {
+        let frac = dst_aspect / src_aspect;
+        ((1.0 - frac) * 0.5, frac, 0.0, 1.0)
+    } else {
+        let frac = src_aspect / dst_aspect;
+        (0.0, 1.0, (1.0 - frac) * 0.5, frac)
+    };
+
+    for y in 0..canvas.height {
+        let v = v0 + (y as f32 / ch.max(1.0)) * v_span;
+        for x in 0..canvas.width {
+            let u = u0 + (x as f32 / cw.max(1.0)) * u_span;
+            let px = sample_bilinear(img, u, v);
+            let col = ColorRgba::rgba(px[0] as u8, px[1] as u8, px[2] as u8, px[3] as u8);
+            canvas.blend_px(x as i32, y as i32, col, 1.0);
+        }
+    }
+}
+
+fn blit_sprite_layer(
+    canvas: &mut Canvas,
+    sprite: &SpriteLayer,
+    img: &image::RgbaImage,
+    char_worlds: &std::collections::HashMap<u32, std::collections::HashMap<u32, WorldTransform>>,
+    view: &ExportView,
+) {
+    let hw = img.width() as f32 * 0.5 * sprite.scale;
+    let hh = img.height() as f32 * 0.5 * sprite.scale;
+    let (s, c) = sprite.rotation.sin_cos();
+
+    // Compute world-to-sprite inverse via corner projection
+    let parent_wt = match (sprite.character_id, sprite.bone_id) {
+        (Some(cid), Some(bid)) => char_worlds.get(&cid).and_then(|w| w.get(&bid)).copied(),
+        _ => None,
+    };
+
+    let world_origin = |p: Vec2f| -> (f32, f32) {
+        let px = if sprite.flip_x { -p.x } else { p.x };
+        let rx = sprite.offset.x + px * c - p.y * s;
+        let ry = sprite.offset.y + px * s + p.y * c;
+        let wp = parent_wt.map(|wt| wt.transform_point(Vec2f::new(rx, ry))).unwrap_or(Vec2f::new(rx, ry));
+        view.to_px(wp)
+    };
+
+    let corners = [
+        world_origin(Vec2f::new(-hw, -hh)),
+        world_origin(Vec2f::new(hw, -hh)),
+        world_origin(Vec2f::new(hw, hh)),
+        world_origin(Vec2f::new(-hw, hh)),
+    ];
+
+    let mut min_x = f32::MAX;
+    let mut min_y = f32::MAX;
+    let mut max_x = f32::MIN;
+    let mut max_y = f32::MIN;
+    for &(x, y) in &corners {
+        min_x = min_x.min(x);
+        min_y = min_y.min(y);
+        max_x = max_x.max(x);
+        max_y = max_y.max(y);
+    }
+
+    let x0 = min_x.floor().max(0.0) as i32;
+    let y0 = min_y.floor().max(0.0) as i32;
+    let x1 = max_x.ceil().min(canvas.width as f32 - 1.0) as i32;
+    let y1 = max_y.ceil().min(canvas.height as f32 - 1.0) as i32;
+
+    // Affine inverse from screen basis (p0 -> p1 = +u, p0 -> p3 = +v)
+    let ux = corners[1].0 - corners[0].0;
+    let uy = corners[1].1 - corners[0].1;
+    let vx = corners[3].0 - corners[0].0;
+    let vy = corners[3].1 - corners[0].1;
+    let det = ux * vy - uy * vx;
+    if det.abs() < 1e-4 {
+        return;
+    }
+    let inv_det = 1.0 / det;
+    let opacity = sprite.opacity.clamp(0.0, 1.0);
+
+    for y in y0..=y1 {
+        let dy = y as f32 + 0.5 - corners[0].1;
+        for x in x0..=x1 {
+            let dx = x as f32 + 0.5 - corners[0].0;
+            let u = (dx * vy - dy * vx) * inv_det;
+            let v = (ux * dy - uy * dx) * inv_det;
+            if (0.0..=1.0).contains(&u) && (0.0..=1.0).contains(&v) {
+                let sp = sample_bilinear(img, u, v);
+                if sp[3] > 2.0 {
+                    let col = ColorRgba::rgba(sp[0] as u8, sp[1] as u8, sp[2] as u8, (sp[3] * opacity) as u8);
+                    canvas.blend_px(x, y, col, 1.0);
+                }
+            }
+        }
+    }
+}
+
+fn draw_export_stroke(
+    canvas: &mut Canvas,
+    stroke: &Stroke2D,
+    char_worlds: &std::collections::HashMap<u32, std::collections::HashMap<u32, WorldTransform>>,
+    view: &ExportView,
+) {
+    if stroke.points.len() < 2 {
+        return;
+    }
+    let bone_wt = match (stroke.character_id, stroke.bone_id) {
+        (Some(cid), Some(bid)) => char_worlds.get(&cid).and_then(|w| w.get(&bid)),
+        _ => None,
+    };
+    let r = (stroke.thickness * 0.5 * view.zoom).max(0.6);
+    for win in stroke.points.windows(2) {
+        let wa = bone_wt.map(|wt| wt.transform_point(win[0])).unwrap_or(win[0]);
+        let wb = bone_wt.map(|wt| wt.transform_point(win[1])).unwrap_or(win[1]);
+        let (ax, ay) = view.to_px(wa);
+        let (bx, by) = view.to_px(wb);
+        canvas.fill_capsule(ax, ay, bx, by, r, stroke.color);
+    }
 }
 
 fn draw_export_background(canvas: &mut Canvas, scene: &Scene, view: &ExportView, time_sec: f32) {
@@ -1538,13 +1709,14 @@ pub fn export_mp4(
         .take()
         .ok_or_else(|| "Could not open ffmpeg stdin".to_string())?;
 
+    let mut cache = ImageCache::default();
     let mut frame_scene = scene.clone();
     for frame_idx in 0..total_frames {
         let t = frame_idx as f32 / fps as f32;
         if let Some(ch) = frame_scene.characters.first_mut() {
             clip.sample_into(t, ch);
         }
-        let rgba = render_frame_rgba(&frame_scene, w, h);
+        let rgba = render_frame_rgba_cached(&frame_scene, w, h, t, &mut cache);
         stdin
             .write_all(&rgba)
             .map_err(|e| format!("Failed writing frame {frame_idx} to ffmpeg: {e}"))?;

@@ -6,6 +6,7 @@ mod model;
 mod project;
 mod renderer;
 mod rig;
+mod sprites;
 mod story;
 
 use std::fs;
