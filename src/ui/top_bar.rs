@@ -3,7 +3,6 @@ use std::path::PathBuf;
 use eframe::egui::{self, Color32, Vec2};
 
 use crate::model::PlaceKind;
-use crate::project::{save_project, ProjectFile};
 
 use super::{CartoonApp, ExportPreset, ToolMode};
 
@@ -54,8 +53,36 @@ impl CartoonApp {
                 if ui.button("Reset Pose").clicked() {
                     self.playing = false;
                     let active_id = self.active_char_id;
+                    let mut changed = false;
                     if let Some(ch) = self.scene.character_mut(active_id) {
+                        let before_root = ch.root_position;
+                        let before_mouth = ch.mouth_shape;
+                        let before_blink = ch.blinking;
+                        let before_bones: Vec<(
+                            u32,
+                            crate::model::Vec2f,
+                            f32,
+                            crate::model::Vec2f,
+                        )> = ch
+                            .bones
+                            .iter()
+                            .map(|b| (b.id, b.local.position, b.local.rotation, b.local.scale))
+                            .collect();
                         ch.reset_pose();
+                        changed =
+                            ch.root_position != before_root
+                                || ch.mouth_shape != before_mouth
+                                || ch.blinking != before_blink
+                                || ch.bones.iter().zip(before_bones.iter()).any(
+                                    |(b, (_, p, r, s))| {
+                                        b.local.position != *p
+                                            || (b.local.rotation - *r).abs() > 1e-6
+                                            || b.local.scale != *s
+                                    },
+                                );
+                    }
+                    if changed {
+                        self.mark_direct_dirty();
                     }
                     self.pan = Vec2::ZERO;
                     self.zoom = 1.0;
@@ -63,35 +90,46 @@ impl CartoonApp {
             });
 
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(if self.dirty { "Project*:" } else { "Project:" });
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.project_path)
-                        .desired_width(175.0)
-                        .hint_text("project.cartoon.json"),
+            ui.horizontal_wrapped(|ui| {
+                let doc_label = format!(
+                    "Doc: {}{}",
+                    self.display_doc_name(),
+                    if self.dirty { "*" } else { "" }
                 );
-                if ui.button("Save").clicked() {
-                    let path = PathBuf::from(self.project_path.trim());
-                    let project = ProjectFile::new_multi(
-                        self.scene.clone(),
-                        self.clips.clone(),
-                        self.active_char_id,
-                        self.duration,
-                    );
-                    self.status_msg = Some(match save_project(&path, &project) {
-                        Ok(()) => {
-                            self.mark_saved();
-                            (format!("Saved: {}", path.display()), false)
-                        }
-                        Err(e) => (e, true),
-                    });
+                if self.dirty {
+                    ui.colored_label(Color32::from_rgb(245, 194, 72), doc_label);
+                } else {
+                    ui.label(doc_label);
                 }
+                if ui.button("Save").clicked() {
+                    self.save_current_document(None);
+                }
+                if ui.button("Save As").clicked() {
+                    if self.save_as_path_input.trim().is_empty() {
+                        self.save_as_path_input = "my_cartoon.cartoon.json".into();
+                    }
+                    self.after_save_as_action = None;
+                    self.show_save_as_modal = true;
+                }
+
+                ui.separator();
+                ui.label("Open:");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.open_path_input)
+                        .desired_width(155.0)
+                        .hint_text("other.cartoon.json"),
+                );
                 if ui.button("Load").clicked() {
-                    let path = PathBuf::from(self.project_path.trim());
-                    self.request_project_action(
-                        ctx,
-                        super::PendingProjectAction::LoadProject(path),
-                    );
+                    let trimmed = self.open_path_input.trim();
+                    if trimmed.is_empty() {
+                        self.status_msg = Some(("Enter a project file path to open.".into(), true));
+                    } else {
+                        let path = PathBuf::from(trimmed);
+                        self.request_project_action(
+                            ctx,
+                            super::PendingProjectAction::LoadProject(path),
+                        );
+                    }
                 }
 
                 ui.separator();
@@ -116,8 +154,10 @@ impl CartoonApp {
                         }
                     });
                 if ui.small_button("Check Assets").clicked() {
-                    let pdir = PathBuf::from(self.project_path.trim())
-                        .parent()
+                    let pdir = self
+                        .current_project_path
+                        .as_ref()
+                        .and_then(|p| p.parent())
                         .filter(|p| !p.as_os_str().is_empty())
                         .map(PathBuf::from);
                     let rep = crate::assets::validate_scene_assets(

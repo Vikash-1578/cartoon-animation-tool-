@@ -15,6 +15,10 @@ use crate::anim::{AnimationClip, Easing, Keyframe};
 use crate::export::{apply_character_clips, ExportConfig};
 use crate::history::{EditAction, History};
 use crate::model::{demo_scene, Character, PropKind, Scene, Vec2f};
+use crate::recovery::{
+    clear_recovery, default_recovery_dir, discover_recoveries, doc_id_for_path, new_doc_id,
+    write_recovery_snapshot, RecoveryCandidate,
+};
 use crate::renderer::TextureCache;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -152,14 +156,24 @@ pub struct CartoonApp {
     pub(super) saved_state_id: u64,
     pub(super) direct_dirty_edits: u64,
     pub(super) last_autosave: Instant,
+    pub(super) last_autosaved_state: (u64, u64),
     pub(super) autosave_interval_secs: u64,
     pub(super) pending_project_action: Option<PendingProjectAction>,
-    pub(super) recovery_candidate: Option<PathBuf>,
+    pub(super) pending_save_as_overwrite: Option<PathBuf>,
+    pub(super) show_save_as_modal: bool,
+    pub(super) after_save_as_action: Option<PendingProjectAction>,
+    pub(super) recovery_dir: PathBuf,
+    pub(super) recovery_candidates: Vec<RecoveryCandidate>,
     pub(super) export_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub(super) framing_override: Option<crate::model::FramingMode>,
 
-    // Save / Load & MP4 Export
-    pub(super) project_path: String,
+    // Separated document identity & paths (prevents Save-before-Load from overwriting incoming file!)
+    pub(super) doc_id: String,
+    pub(super) current_project_path: Option<PathBuf>,
+    pub(super) open_path_input: String,
+    pub(super) save_as_path_input: String,
+
+    // MP4 Export
     pub(super) export_path: String,
     pub(super) export_preset: ExportPreset,
     pub(super) export_status: Arc<Mutex<Option<(String, bool)>>>,
@@ -175,6 +189,13 @@ pub struct CartoonApp {
 
 impl Default for CartoonApp {
     fn default() -> Self {
+        let rec_dir = default_recovery_dir();
+        let (recovery_candidates, rec_warnings) = discover_recoveries(&rec_dir, std::process::id());
+        let init_status = rec_warnings
+            .into_iter()
+            .next()
+            .map(|w| (format!("Recovery warning: {w}"), true));
+
         Self {
             scene: demo_scene(),
             active_char_id: 1,
@@ -221,14 +242,20 @@ impl Default for CartoonApp {
             saved_state_id: 1,
             direct_dirty_edits: 0,
             last_autosave: Instant::now(),
+            last_autosaved_state: (1, 0),
             autosave_interval_secs: 30,
             pending_project_action: None,
-            recovery_candidate: crate::project::has_recovery_file(std::path::Path::new(
-                "my_cartoon.cartoon.json",
-            )),
+            pending_save_as_overwrite: None,
+            show_save_as_modal: false,
+            after_save_as_action: None,
+            recovery_dir: rec_dir,
+            recovery_candidates,
             export_cancel: Arc::new(std::sync::atomic::AtomicBool::new(false)),
             framing_override: None,
-            project_path: "my_cartoon.cartoon.json".into(),
+            doc_id: new_doc_id(),
+            current_project_path: None,
+            open_path_input: String::new(),
+            save_as_path_input: "my_cartoon.cartoon.json".into(),
             export_path: "cartoon_export.mp4".into(),
             export_preset: ExportPreset::Hd720p,
             export_status: Arc::new(Mutex::new(None)),
@@ -236,7 +263,7 @@ impl Default for CartoonApp {
             wav_path_input: String::new(),
             dialogue_input: "Namaste dosto! Aaj hum cartoon banate hain!".into(),
             new_prop_kind: PropKind::Hut,
-            status_msg: None,
+            status_msg: init_status,
         }
     }
 }
@@ -259,10 +286,18 @@ impl eframe::App for CartoonApp {
 }
 
 impl CartoonApp {
+    pub(super) fn display_doc_name(&self) -> String {
+        self.current_project_path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .and_then(|n| n.to_str())
+            .unwrap_or("Untitled")
+            .to_string()
+    }
+
     fn handle_close_guard(&mut self, ctx: &egui::Context) {
         if self.dirty && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            // Only open once (repeated Alt+F4 / close clicks do not stack duplicate dialogs).
             if self.pending_project_action.is_none() {
                 self.pending_project_action = Some(PendingProjectAction::CloseWindow);
             }
@@ -271,16 +306,33 @@ impl CartoonApp {
 
     fn maybe_autosave(&mut self) {
         let interval = self.autosave_interval_secs.max(5);
-        if self.dirty && self.last_autosave.elapsed().as_secs() >= interval {
-            let p = PathBuf::from(self.project_path.trim());
+        let cur_sig = (self.history.current_state_id(), self.direct_dirty_edits);
+        if self.dirty
+            && cur_sig != self.last_autosaved_state
+            && self.last_autosave.elapsed().as_secs() >= interval
+        {
             let proj = crate::project::ProjectFile::new_multi(
                 self.scene.clone(),
                 self.clips.clone(),
                 self.active_char_id,
                 self.duration,
             );
-            if let Err(e) = crate::project::save_autosave_atomic(&p, &proj) {
-                self.status_msg = Some((format!("Autosave failed: {e}"), true));
+            let display = self.display_doc_name();
+            match write_recovery_snapshot(
+                &self.recovery_dir,
+                &self.doc_id,
+                self.current_project_path.as_deref(),
+                &display,
+                self.saved_state_id,
+                self.history.current_state_id(),
+                &proj,
+            ) {
+                Ok(_) => {
+                    self.last_autosaved_state = cur_sig;
+                }
+                Err(e) => {
+                    self.status_msg = Some((format!("Autosave failed: {e}"), true));
+                }
             }
             // Autosave NEVER clears `self.dirty`! Only an explicit Save marks clean.
             self.last_autosave = Instant::now();
@@ -300,12 +352,75 @@ impl CartoonApp {
     pub(super) fn mark_saved(&mut self) {
         self.saved_state_id = self.history.current_state_id();
         self.direct_dirty_edits = 0;
+        self.last_autosaved_state = (self.saved_state_id, 0);
         self.dirty = false;
+        clear_recovery(&self.recovery_dir, &self.doc_id);
     }
 
     pub(super) fn mark_direct_dirty(&mut self) {
         self.direct_dirty_edits = self.direct_dirty_edits.saturating_add(1);
         self.dirty = true;
+    }
+
+    /// Saves ONLY to `current_project_path`. If the document is untitled (`None`), opens Save As
+    /// dialog instead of silently overwriting any unrelated file or `open_path_input`.
+    pub(super) fn save_current_document(
+        &mut self,
+        after_action: Option<PendingProjectAction>,
+    ) -> bool {
+        let Some(path) = self.current_project_path.clone() else {
+            self.show_save_as_modal = true;
+            self.after_save_as_action = after_action;
+            return false;
+        };
+        let project = crate::project::ProjectFile::new_multi(
+            self.scene.clone(),
+            self.clips.clone(),
+            self.active_char_id,
+            self.duration,
+        );
+        match crate::project::save_project(&path, &project) {
+            Ok(()) => {
+                self.mark_saved();
+                self.status_msg = Some((format!("Saved: {}", path.display()), false));
+                true
+            }
+            Err(e) => {
+                self.status_msg = Some((format!("Save failed: {e}"), true));
+                false
+            }
+        }
+    }
+
+    /// Executes a validated Save As write, updating `current_project_path` and `doc_id`
+    /// ONLY after atomic save succeeds.
+    pub(super) fn perform_save_as(
+        &mut self,
+        target: PathBuf,
+        allow_overwrite: bool,
+    ) -> Result<(), String> {
+        if target.as_os_str().is_empty() {
+            return Err("Please enter a valid Save As file path.".into());
+        }
+        if target.exists() && !allow_overwrite {
+            self.pending_save_as_overwrite = Some(target);
+            return Ok(());
+        }
+        let project = crate::project::ProjectFile::new_multi(
+            self.scene.clone(),
+            self.clips.clone(),
+            self.active_char_id,
+            self.duration,
+        );
+        crate::project::save_project(&target, &project)?;
+        // Clear old recovery identity before switching to the new saved identity
+        clear_recovery(&self.recovery_dir, &self.doc_id);
+        self.doc_id = doc_id_for_path(&target);
+        self.current_project_path = Some(target.clone());
+        self.save_as_path_input = target.to_string_lossy().to_string();
+        self.mark_saved();
+        self.status_msg = Some((format!("Saved As: {}", target.display()), false));
+        Ok(())
     }
 
     pub(super) fn request_project_action(
@@ -325,6 +440,13 @@ impl CartoonApp {
         ctx: &egui::Context,
         action: PendingProjectAction,
     ) {
+        if self.apply_project_action(action) {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+    }
+
+    /// Executes a document-state transition and returns `true` when the OS window should close.
+    pub(super) fn apply_project_action(&mut self, action: PendingProjectAction) -> bool {
         match action {
             PendingProjectAction::NewBlank => {
                 self.playing = false;
@@ -338,14 +460,16 @@ impl CartoonApp {
                 self.pan = Vec2::ZERO;
                 self.zoom = 1.0;
                 self.history.clear();
+                self.current_project_path = None;
+                self.doc_id = new_doc_id();
                 self.mark_saved();
                 self.status_msg = Some((
-                    "Created blank canvas! Draw or import PNG sprites & add bones.".into(),
+                    "Created blank untitled canvas! Draw or import PNG sprites & add bones.".into(),
                     false,
                 ));
+                false
             }
             PendingProjectAction::LoadProject(path) => {
-                // Validate into a temporary `ProjectFile` first so corrupt files NEVER destroy open work!
                 match crate::project::load_project(&path) {
                     Ok(project) => {
                         self.playing = false;
@@ -359,7 +483,9 @@ impl CartoonApp {
                             self.selected_bone = first.bones.first().map(|b| b.id);
                         }
                         self.bg_path_input = self.scene.bg_image_path.clone().unwrap_or_default();
-                        self.project_path = path.to_string_lossy().to_string();
+                        self.current_project_path = Some(path.clone());
+                        self.save_as_path_input = path.to_string_lossy().to_string();
+                        self.doc_id = doc_id_for_path(&path);
                         self.history.clear();
                         self.mark_saved();
                         let total_keys: usize =
@@ -376,6 +502,7 @@ impl CartoonApp {
                         ));
                     }
                 }
+                false
             }
             PendingProjectAction::LoadDemoJungleDhaba => {
                 let st = crate::demos::demo_jungle_dhaba_story();
@@ -387,66 +514,134 @@ impl CartoonApp {
                     self.active_char_id = self.scene.characters.first().map(|c| c.id).unwrap_or(1);
                     self.current_time = 0.0;
                     self.history.clear();
+                    // Demo is loaded as an independent untitled document so saving never overwrites prior project!
+                    self.current_project_path = None;
+                    self.doc_id = new_doc_id();
                     self.mark_saved();
-                    self.status_msg =
-                        Some(("Loaded multi-character Jungle Dhaba scene!".into(), false));
+                    self.status_msg = Some((
+                        "Loaded Jungle Dhaba demo as new untitled project!".into(),
+                        false,
+                    ));
                 }
+                false
             }
             PendingProjectAction::CloseWindow => {
                 self.dirty = false;
-                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                true
             }
         }
     }
 
     fn draw_safety_dialogs(&mut self, ctx: &egui::Context) {
-        if let Some(rec_path) = self.recovery_candidate.clone() {
+        if !self.recovery_candidates.is_empty() {
+            let mut action: Option<(usize, &str)> = None;
             egui::Window::new("Recovery Available")
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label(format!(
-                        "An autosave recovery file was found:\n{}",
-                        rec_path.display()
-                    ));
-                    ui.horizontal(|ui| {
-                        if ui.button("Recover").clicked() {
-                            match crate::project::load_project(&rec_path) {
-                                Ok(proj) => {
-                                    self.duration = proj.max_duration();
-                                    self.clips = proj.resolve_clips();
-                                    self.scene = proj.scene;
-                                    if let Some(first) = self.scene.characters.first() {
-                                        self.active_char_id = first.id;
-                                        self.selected_bone = first.bones.first().map(|b| b.id);
+                    ui.label("Abandoned unsaved session(s) found from a previous run:");
+                    ui.add_space(4.0);
+                    egui::ScrollArea::vertical()
+                        .max_height(220.0)
+                        .show(ui, |ui| {
+                            for (idx, cand) in self.recovery_candidates.iter().enumerate() {
+                                ui.group(|ui| {
+                                    ui.strong(&cand.meta.display_name);
+                                    ui.label(
+                                        egui::RichText::new(format!(
+                                            "Status: {} | Path: {}",
+                                            cand.status,
+                                            cand.meta
+                                                .original_path
+                                                .as_deref()
+                                                .unwrap_or("(Untitled)")
+                                        ))
+                                        .small(),
+                                    );
+                                    if cand.original_is_newer {
+                                        ui.colored_label(
+                                            egui::Color32::from_rgb(245, 194, 72),
+                                            "Note: Original file on disk is newer than this recovery snapshot.",
+                                        );
                                     }
-                                    self.history.clear();
-                                    // Recovered session is unsaved until explicit Save!
-                                    self.mark_direct_dirty();
-                                    self.status_msg = Some((
-                                        "Recovered unsaved session from autosave! Remember to Save.".into(),
-                                        false,
-                                    ));
-                                }
-                                Err(e) => {
-                                    self.status_msg = Some((
-                                        format!("Recovery file is invalid (current project preserved): {e}"),
-                                        true,
-                                    ));
-                                }
+                                    ui.horizontal(|ui| {
+                                        if ui.small_button("Recover").clicked() {
+                                            action = Some((idx, "recover"));
+                                        }
+                                        if cand.original_exists
+                                            && ui.small_button("Open Original").clicked()
+                                        {
+                                            action = Some((idx, "orig"));
+                                        }
+                                        if ui.small_button("Discard").clicked() {
+                                            action = Some((idx, "discard"));
+                                        }
+                                    });
+                                });
                             }
-                            self.recovery_candidate = None;
-                        }
-                        if ui.button("Discard").clicked() {
-                            let _ = std::fs::remove_file(&rec_path);
-                            self.recovery_candidate = None;
-                        }
-                        if ui.button("Cancel").clicked() {
-                            self.recovery_candidate = None;
-                        }
-                    });
+                        });
+                    if ui.button("Dismiss for Now").clicked() {
+                        action = Some((usize::MAX, "cancel"));
+                    }
                 });
+
+            if let Some((idx, kind)) = action {
+                match kind {
+                    "cancel" => self.recovery_candidates.clear(),
+                    "discard" => {
+                        let cand = self.recovery_candidates.remove(idx);
+                        clear_recovery(&self.recovery_dir, &cand.meta.doc_id);
+                    }
+                    "orig" => {
+                        let cand = self.recovery_candidates.remove(idx);
+                        if let Some(orig) = cand.meta.original_path {
+                            self.execute_project_action(
+                                ctx,
+                                PendingProjectAction::LoadProject(PathBuf::from(orig)),
+                            );
+                        }
+                    }
+                    "recover" => {
+                        let cand = self.recovery_candidates.remove(idx);
+                        match crate::project::load_project(&cand.snapshot_path) {
+                            Ok(proj) => {
+                                self.duration = proj.max_duration();
+                                self.clips = proj.resolve_clips();
+                                self.scene = proj.scene;
+                                if let Some(first) = self.scene.characters.first() {
+                                    self.active_char_id = first.id;
+                                    self.selected_bone = first.bones.first().map(|b| b.id);
+                                }
+                                self.doc_id = cand.meta.doc_id.clone();
+                                self.current_project_path =
+                                    cand.meta.original_path.clone().map(PathBuf::from);
+                                if let Some(ref orig) = cand.meta.original_path {
+                                    self.save_as_path_input = orig.clone();
+                                }
+                                self.history.clear();
+                                self.mark_direct_dirty();
+                                self.status_msg = Some((
+                                    format!(
+                                        "Recovered '{}'! Remember to Save explicitly.",
+                                        cand.meta.display_name
+                                    ),
+                                    false,
+                                ));
+                            }
+                            Err(e) => {
+                                self.status_msg = Some((
+                                    format!(
+                                        "Recovery snapshot invalid (current project preserved): {e}"
+                                    ),
+                                    true,
+                                ));
+                            }
+                        }
+                    }
+                    _ => {}
+                }
+            }
         }
 
         if let Some(pending) = self.pending_project_action.clone() {
@@ -461,30 +656,15 @@ impl CartoonApp {
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label("You have unsaved changes. Save before continuing?");
+                    ui.label(format!(
+                        "Save changes to '{}' before continuing?",
+                        self.display_doc_name()
+                    ));
                     ui.horizontal(|ui| {
                         if ui.button("Save").clicked() {
-                            let path = PathBuf::from(self.project_path.trim());
-                            let project = crate::project::ProjectFile::new_multi(
-                                self.scene.clone(),
-                                self.clips.clone(),
-                                self.active_char_id,
-                                self.duration,
-                            );
-                            match crate::project::save_project(&path, &project) {
-                                Ok(()) => {
-                                    self.mark_saved();
-                                    self.pending_project_action = None;
-                                    self.execute_project_action(ctx, pending.clone());
-                                }
-                                Err(e) => {
-                                    // NEVER continue with destructive action after a failed save!
-                                    self.status_msg = Some((
-                                        format!("Save failed — action cancelled to protect your work: {e}"),
-                                        true,
-                                    ));
-                                    self.pending_project_action = None;
-                                }
+                            self.pending_project_action = None;
+                            if self.save_current_document(Some(pending.clone())) {
+                                self.execute_project_action(ctx, pending.clone());
                             }
                         }
                         if ui.button("Discard").clicked() {
@@ -493,6 +673,75 @@ impl CartoonApp {
                         }
                         if ui.button("Cancel").clicked() {
                             self.pending_project_action = None;
+                        }
+                    });
+                });
+        }
+
+        if self.show_save_as_modal {
+            egui::Window::new("Save Project As")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label("Destination (.cartoon.json):");
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.save_as_path_input)
+                            .desired_width(280.0),
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.button("Save").clicked() {
+                            let target = PathBuf::from(self.save_as_path_input.trim());
+                            match self.perform_save_as(target, false) {
+                                Ok(()) => {
+                                    if self.pending_save_as_overwrite.is_none() {
+                                        self.show_save_as_modal = false;
+                                        if let Some(next) = self.after_save_as_action.take() {
+                                            self.execute_project_action(ctx, next);
+                                        }
+                                    }
+                                }
+                                Err(e) => {
+                                    self.status_msg = Some((format!("Save As failed: {e}"), true));
+                                }
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.show_save_as_modal = false;
+                            self.after_save_as_action = None;
+                        }
+                    });
+                });
+        }
+
+        if let Some(target) = self.pending_save_as_overwrite.clone() {
+            egui::Window::new("Confirm Overwrite")
+                .collapsible(false)
+                .resizable(false)
+                .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
+                .show(ctx, |ui| {
+                    ui.label(format!(
+                        "File already exists:\n{}\nOverwrite it?",
+                        target.display()
+                    ));
+                    ui.horizontal(|ui| {
+                        if ui.button("Overwrite").clicked() {
+                            self.pending_save_as_overwrite = None;
+                            match self.perform_save_as(target, true) {
+                                Ok(()) => {
+                                    self.show_save_as_modal = false;
+                                    if let Some(next) = self.after_save_as_action.take() {
+                                        self.execute_project_action(ctx, next);
+                                    }
+                                }
+                                Err(e) => {
+                                    self.status_msg =
+                                        Some((format!("Overwrite failed: {e}"), true));
+                                }
+                            }
+                        }
+                        if ui.button("Cancel").clicked() {
+                            self.pending_save_as_overwrite = None;
                         }
                     });
                 });
@@ -641,6 +890,7 @@ impl CartoonApp {
             self.current_time = 0.0;
             self.playing = true;
             self.last_tick = Some(Instant::now());
+            self.mark_direct_dirty();
         }
     }
 
@@ -665,8 +915,10 @@ impl CartoonApp {
             .store(false, std::sync::atomic::Ordering::Relaxed);
         let cancel_flag = Arc::clone(&self.export_cancel);
         let framing_override = self.framing_override;
-        let proj_dir = PathBuf::from(self.project_path.trim())
-            .parent()
+        let proj_dir = self
+            .current_project_path
+            .as_ref()
+            .and_then(|p| p.parent())
             .filter(|p| !p.as_os_str().is_empty())
             .map(PathBuf::from);
         let status = Arc::clone(&self.export_status);
@@ -715,5 +967,191 @@ impl CartoonApp {
                 *busy = false;
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::preset_chintu;
+    use crate::project::{load_project, save_project, ProjectFile};
+    use std::fs;
+
+    fn isolated_app(rec_dir: PathBuf) -> CartoonApp {
+        CartoonApp {
+            recovery_dir: rec_dir,
+            recovery_candidates: Vec::new(),
+            autosave_interval_secs: 5,
+            ..Default::default()
+        }
+    }
+
+    fn make_project_file(name: &str) -> ProjectFile {
+        let mut s = demo_scene();
+        s.name = name.into();
+        ProjectFile::new(s, AnimationClip::new("Clip", 2.0))
+    }
+
+    #[test]
+    fn overwrite_protection_matrix_preserves_project_files() {
+        let dir = std::env::temp_dir().join("cm_overwrite_matrix_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let rec_dir = dir.join("recovery");
+        let path_a = dir.join("project_a.cartoon.json");
+        let path_b = dir.join("project_b.cartoon.json");
+        let path_c = dir.join("project_c.cartoon.json");
+        let path_bad = dir.join("corrupt_b.cartoon.json");
+        let media_path = dir.join("hero_sprite.png");
+
+        save_project(&path_a, &make_project_file("ProjectA")).unwrap();
+        save_project(&path_b, &make_project_file("ProjectB")).unwrap();
+        fs::write(&path_bad, "{not valid json").unwrap();
+        fs::write(&media_path, b"FAKE_PNG_BYTES").unwrap();
+
+        let orig_b_bytes = fs::read(&path_b).unwrap();
+        let orig_media_bytes = fs::read(&media_path).unwrap();
+
+        let mut app = isolated_app(rec_dir);
+        app.apply_project_action(PendingProjectAction::LoadProject(path_a.clone()));
+        assert_eq!(app.scene.name, "ProjectA");
+        assert!(!app.dirty);
+
+        // 1. A -> edit open_path_input to B -> Save => MUST save ONLY A, NEVER B!
+        app.open_path_input = path_b.to_string_lossy().to_string();
+        app.scene.name = "ProjectA_Edited".into();
+        app.mark_direct_dirty();
+        assert!(app.save_current_document(None));
+        assert_eq!(load_project(&path_a).unwrap().scene.name, "ProjectA_Edited");
+        assert_eq!(fs::read(&path_b).unwrap(), orig_b_bytes);
+
+        // 2. A edited -> Open B -> Save (via Save + Load sequence) => saves A, preserves B, loads B
+        app.scene.name = "ProjectA_BeforeOpenB".into();
+        app.mark_direct_dirty();
+        assert!(app.save_current_document(Some(PendingProjectAction::LoadProject(path_b.clone()))));
+        assert_eq!(
+            load_project(&path_a).unwrap().scene.name,
+            "ProjectA_BeforeOpenB"
+        );
+        assert_eq!(fs::read(&path_b).unwrap(), orig_b_bytes);
+        app.apply_project_action(PendingProjectAction::LoadProject(path_b.clone()));
+        assert_eq!(app.scene.name, "ProjectB");
+        assert!(!app.dirty);
+
+        // 3. A edited -> Open corrupt B => preserves active A and dirty state
+        app.apply_project_action(PendingProjectAction::LoadProject(path_a.clone()));
+        app.scene.name = "ProjectA_StillAlive".into();
+        app.mark_direct_dirty();
+        app.apply_project_action(PendingProjectAction::LoadProject(path_bad));
+        assert_eq!(app.scene.name, "ProjectA_StillAlive");
+        assert!(app.dirty);
+        assert_eq!(app.current_project_path.as_deref(), Some(path_a.as_path()));
+
+        // 4. A -> New Blank => clears current_project_path so Save prompts Save As instead of overwriting A
+        let orig_a_bytes = fs::read(&path_a).unwrap();
+        app.apply_project_action(PendingProjectAction::NewBlank);
+        assert!(app.current_project_path.is_none());
+        app.mark_direct_dirty();
+        assert!(!app.save_current_document(None));
+        assert!(app.show_save_as_modal);
+        assert_eq!(fs::read(&path_a).unwrap(), orig_a_bytes);
+        app.show_save_as_modal = false;
+
+        // 5. A -> Load Demo => independent untitled doc, never inherits A's path
+        app.apply_project_action(PendingProjectAction::LoadProject(path_a.clone()));
+        app.apply_project_action(PendingProjectAction::LoadDemoJungleDhaba);
+        assert!(app.current_project_path.is_none());
+        assert_eq!(fs::read(&path_a).unwrap(), orig_a_bytes);
+
+        // 6. Save As existing B without overwrite confirmation => sets pending confirmation, keeps B untouched
+        app.apply_project_action(PendingProjectAction::LoadProject(path_a.clone()));
+        app.perform_save_as(path_b.clone(), false).unwrap();
+        assert_eq!(
+            app.pending_save_as_overwrite.as_deref(),
+            Some(path_b.as_path())
+        );
+        assert_eq!(fs::read(&path_b).unwrap(), orig_b_bytes);
+        app.pending_save_as_overwrite = None;
+
+        // 7. Save As C => preserves A and creates C, switches current path to C
+        app.scene.name = "ProjectC_Copy".into();
+        app.perform_save_as(path_c.clone(), false).unwrap();
+        assert_eq!(load_project(&path_c).unwrap().scene.name, "ProjectC_Copy");
+        assert_eq!(fs::read(&path_a).unwrap(), orig_a_bytes);
+        assert_eq!(app.current_project_path.as_deref(), Some(path_c.as_path()));
+
+        // 8. Save As media asset path => rejected, PNG untouched
+        assert!(app.perform_save_as(media_path.clone(), true).is_err());
+        assert_eq!(fs::read(&media_path).unwrap(), orig_media_bytes);
+
+        // 9. Save failure (directory path) preserves dirty state and A
+        app.apply_project_action(PendingProjectAction::LoadProject(path_a.clone()));
+        app.current_project_path = Some(dir.clone());
+        app.mark_direct_dirty();
+        assert!(!app.save_current_document(None));
+        assert!(app.dirty);
+        assert_eq!(fs::read(&path_a).unwrap(), orig_a_bytes);
+
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn dirty_state_tracks_direct_and_undoable_edits_accurately() {
+        let dir = std::env::temp_dir().join("cm_dirty_tracking_test");
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let rec_dir = dir.join("recovery");
+        let path_a = dir.join("dirty_a.cartoon.json");
+
+        let mut app = isolated_app(rec_dir);
+        app.perform_save_as(path_a.clone(), true).unwrap();
+        assert!(!app.dirty);
+
+        // Reproduced desktop bug: toggling show_builtin_shapes must mark dirty & persist on save
+        app.scene.show_builtin_shapes = false;
+        app.mark_direct_dirty();
+        assert!(app.dirty);
+        assert!(app.save_current_document(None));
+        assert!(!app.dirty);
+        assert!(!load_project(&path_a).unwrap().scene.show_builtin_shapes);
+
+        // Undoable AddCharacter -> Undo restores clean state
+        let ch = preset_chintu(99, Vec2f::new(10.0, 20.0));
+        app.scene.characters.push(ch.clone());
+        app.push_history(EditAction::AddCharacter { character: ch });
+        assert!(app.dirty);
+        app.perform_undo();
+        assert!(
+            !app.dirty,
+            "Undoing back to exact saved state must clear dirty"
+        );
+
+        // Direct edit + undoable edit: undoing history must NOT clear direct edit!
+        app.scene.camera.zoom = 1.4;
+        app.mark_direct_dirty();
+        let ch2 = preset_chintu(100, Vec2f::new(0.0, 0.0));
+        app.scene.characters.push(ch2.clone());
+        app.push_history(EditAction::AddCharacter { character: ch2 });
+        app.perform_undo();
+        assert!(
+            app.dirty,
+            "Direct edit remains unsaved after undoing unrelated history"
+        );
+
+        // Autosave writes recovery snapshot but MUST NOT clear dirty!
+        app.last_autosave = Instant::now() - std::time::Duration::from_secs(60);
+        app.maybe_autosave();
+        assert!(app.dirty, "Autosave must never mark explicit project clean");
+        let (found, _) = discover_recoveries(&app.recovery_dir, u32::MAX);
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].meta.doc_id, app.doc_id);
+
+        // Explicit save clears dirty and removes recovery snapshot
+        assert!(app.save_current_document(None));
+        assert!(!app.dirty);
+        let (after_save, _) = discover_recoveries(&app.recovery_dir, u32::MAX);
+        assert!(after_save.is_empty());
+
+        let _ = fs::remove_dir_all(&dir);
     }
 }

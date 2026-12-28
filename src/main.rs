@@ -5,11 +5,13 @@ mod demos;
 mod draw_list;
 mod export;
 mod export_verify;
+mod fixtures;
 mod history;
 mod lipsync;
 mod mesh2d;
 mod model;
 mod project;
+mod recovery;
 mod renderer;
 mod rig;
 mod skeleton206;
@@ -72,6 +74,28 @@ fn main() -> eframe::Result<()> {
     let audio_policy_override = parse_audio_policy(arg_value(&args, "--audio-policy"));
     let unicode_font_override = arg_value(&args, "--unicode-font").map(PathBuf::from);
     let verify_json_out = arg_value(&args, "--verify-json").map(PathBuf::from);
+
+    if let Some(fixture_name) = arg_value(&args, "--generate-fixture") {
+        let out_dir = arg_value(&args, "--out")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("robu_fixture"));
+        match fixture_name.trim().to_ascii_lowercase().as_str() {
+            "robu" => match fixtures::generate_robu_fixture(&out_dir) {
+                Ok(p) => {
+                    println!("Generated reproducible Robu fixture -> {}", p.display());
+                    return Ok(());
+                }
+                Err(e) => {
+                    eprintln!("Fixture generation failed: {e}");
+                    std::process::exit(1);
+                }
+            },
+            other => {
+                eprintln!("Unknown fixture '{other}'. Supported: robu");
+                std::process::exit(1);
+            }
+        }
+    }
 
     if args.iter().any(|a| a == "--demo-story") {
         let out_path = arg_value(&args, "--out")

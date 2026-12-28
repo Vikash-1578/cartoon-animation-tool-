@@ -108,10 +108,16 @@ impl CartoonApp {
                     }
                     if ui.small_button("Clear").clicked() {
                         self.playing = false;
+                        let mut cleared = false;
                         if let Some(c) = self.clips.get_mut(&self.active_char_id) {
-                            c.keyframes.clear();
+                            if !c.keyframes.is_empty() {
+                                c.keyframes.clear();
+                                cleared = true;
+                            }
                         }
-                        self.mark_direct_dirty();
+                        if cleared {
+                            self.mark_direct_dirty();
+                        }
                     }
                     if ui
                         .add(

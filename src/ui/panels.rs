@@ -41,16 +41,23 @@ impl CartoonApp {
                 if ui.small_button("Set BG").clicked() {
                     let p = self.bg_path_input.trim().to_string();
                     if p.is_empty() {
-                        self.scene.bg_image_path = None;
+                        if self.scene.bg_image_path.take().is_some() {
+                            self.mark_direct_dirty();
+                        }
                     } else if self.tex_cache.get_or_load(ctx, &p).is_some() {
-                        self.scene.bg_image_path = Some(p.clone());
+                        if self.scene.bg_image_path.as_deref() != Some(p.as_str()) {
+                            self.scene.bg_image_path = Some(p.clone());
+                            self.mark_direct_dirty();
+                        }
                         self.status_msg = Some((format!("BG loaded: {p}"), false));
                     } else {
                         self.status_msg = Some((format!("Could not load image: {p}"), true));
                     }
                 }
                 if ui.small_button("Clear BG").clicked() {
-                    self.scene.bg_image_path = None;
+                    if self.scene.bg_image_path.take().is_some() {
+                        self.mark_direct_dirty();
+                    }
                     self.bg_path_input.clear();
                 }
             });
@@ -104,9 +111,10 @@ impl CartoonApp {
             }
 
             let mut remove_sprite: Option<usize> = None;
+            let mut sprite_vis_changed = false;
             for (idx, sp) in self.scene.sprites.iter_mut().enumerate() {
                 ui.horizontal(|ui| {
-                    ui.checkbox(&mut sp.visible, "");
+                    sprite_vis_changed |= ui.checkbox(&mut sp.visible, "").changed();
                     let sel = self.selected_sprite == Some(sp.id);
                     let tag = if sp.bone_id.is_some() { "🦴" } else { "🖼" };
                     if ui
@@ -120,6 +128,9 @@ impl CartoonApp {
                         remove_sprite = Some(idx);
                     }
                 });
+            }
+            if sprite_vis_changed {
+                self.mark_direct_dirty();
             }
             if let Some(idx) = remove_sprite {
                 let removed = self.scene.sprites.remove(idx);
@@ -150,10 +161,15 @@ impl CartoonApp {
             ui.add_space(8.0);
             ui.separator();
 
-            ui.checkbox(
-                &mut self.scene.show_builtin_shapes,
-                "Show Built-in Body Shapes",
-            );
+            if ui
+                .checkbox(
+                    &mut self.scene.show_builtin_shapes,
+                    "Show Built-in Body Shapes",
+                )
+                .changed()
+            {
+                self.mark_direct_dirty();
+            }
             ui.strong("Characters / Rigs");
             let mut remove_char: Option<u32> = None;
             for ch in &self.scene.characters {
@@ -229,9 +245,7 @@ impl CartoonApp {
                 if let Some(ch) = added_char {
                     self.active_char_id = ch.id;
                     self.scene.characters.push(ch.clone());
-                    self.dirty = true;
-                    self.history
-                        .push(EditAction::AddCharacter { character: ch });
+                    self.push_history(EditAction::AddCharacter { character: ch });
                 }
             });
             if ui.button("Load Demo: Jungle Dhaba").clicked() {
@@ -281,40 +295,58 @@ impl CartoonApp {
             });
 
             let mut remove_prop: Option<u32> = None;
+            let mut prop_edited = false;
             for prop in &mut self.scene.props {
                 ui.collapsing(format!("{} (#{})", prop.name, prop.id), |ui| {
                     ui.horizontal(|ui| {
                         ui.label("X");
-                        ui.add(egui::DragValue::new(&mut prop.position.x).speed(2.0));
+                        prop_edited |= ui
+                            .add(egui::DragValue::new(&mut prop.position.x).speed(2.0))
+                            .changed();
                         ui.label("Y");
-                        ui.add(egui::DragValue::new(&mut prop.position.y).speed(2.0));
+                        prop_edited |= ui
+                            .add(egui::DragValue::new(&mut prop.position.y).speed(2.0))
+                            .changed();
                     });
-                    ui.add(egui::Slider::new(&mut prop.scale, 0.3..=2.2).text("Scale"));
-                    ui.checkbox(&mut prop.behind, "Behind Characters");
+                    prop_edited |= ui
+                        .add(egui::Slider::new(&mut prop.scale, 0.3..=2.2).text("Scale"))
+                        .changed();
+                    prop_edited |= ui.checkbox(&mut prop.behind, "Behind Characters").changed();
                     if ui.small_button("Remove Prop").clicked() {
                         remove_prop = Some(prop.id);
                     }
                 });
             }
+            if prop_edited {
+                self.mark_direct_dirty();
+            }
             if let Some(pid) = remove_prop {
                 if let Some(idx) = self.scene.props.iter().position(|p| p.id == pid) {
                     let prop = self.scene.props.remove(idx);
-                    self.dirty = true;
-                    self.history
-                        .push(EditAction::DeleteProp { index: idx, prop });
+                    self.push_history(EditAction::DeleteProp { index: idx, prop });
                 }
             }
 
             ui.add_space(8.0);
             ui.separator();
             ui.strong("Export Camera");
+            let mut cam_edited = false;
             ui.horizontal(|ui| {
                 ui.label("X");
-                ui.add(egui::DragValue::new(&mut self.scene.camera.position.x).speed(2.0));
+                cam_edited |= ui
+                    .add(egui::DragValue::new(&mut self.scene.camera.position.x).speed(2.0))
+                    .changed();
                 ui.label("Y");
-                ui.add(egui::DragValue::new(&mut self.scene.camera.position.y).speed(2.0));
+                cam_edited |= ui
+                    .add(egui::DragValue::new(&mut self.scene.camera.position.y).speed(2.0))
+                    .changed();
             });
-            ui.add(egui::Slider::new(&mut self.scene.camera.zoom, 0.5..=2.2).text("Zoom"));
+            cam_edited |= ui
+                .add(egui::Slider::new(&mut self.scene.camera.zoom, 0.5..=2.2).text("Zoom"))
+                .changed();
+            if cam_edited {
+                self.mark_direct_dirty();
+            }
         });
     }
 
@@ -323,6 +355,7 @@ impl CartoonApp {
         ui.strong("Custom Bone Armature");
         ui.add(egui::TextEdit::singleline(&mut self.new_bone_name).hint_text("Bone name"));
         ui.horizontal(|ui| {
+            let mut rig_edited = false;
             if ui.small_button("+ Child Bone").clicked() {
                 if let Some(ch) = self.scene.character_mut(active_id) {
                     let parent = self.selected_bone;
@@ -334,6 +367,7 @@ impl CartoonApp {
                     let new_id = ch.add_custom_bone(&name, parent, 48.0);
                     self.selected_bone = Some(new_id);
                     self.right_tab = RightTab::Bone;
+                    rig_edited = true;
                 }
             }
             if ui.small_button("+ Root Bone").clicked() {
@@ -341,7 +375,11 @@ impl CartoonApp {
                     let new_id = ch.add_custom_bone("Root Bone", None, 55.0);
                     self.selected_bone = Some(new_id);
                     self.right_tab = RightTab::Bone;
+                    rig_edited = true;
                 }
+            }
+            if rig_edited {
+                self.mark_direct_dirty();
             }
             if ui.small_button("Delete").clicked() {
                 if let Some(bid) = self.selected_bone {
@@ -444,6 +482,7 @@ impl CartoonApp {
         ui.separator();
         ui.strong("Two-Bone IK Chains");
         let selected_lower = self.selected_bone;
+        let mut ik_edited = false;
         if let Some(ch) = self.scene.character_mut(active_id) {
             if let Some(lower_id) = selected_lower {
                 if let Some(parent_id) = ch.bone(lower_id).and_then(|b| b.parent) {
@@ -457,11 +496,13 @@ impl CartoonApp {
                         if ui.small_button("+ Add IK (CCW)").clicked()
                             && ch.add_ik_chain(&cname, parent_id, lower_id, 1.0)
                         {
+                            ik_edited = true;
                             self.status_msg = Some((format!("Added IK: {cname}"), false));
                         }
                         if ui.small_button("+ Add IK (CW)").clicked()
                             && ch.add_ik_chain(&cname, parent_id, lower_id, -1.0)
                         {
+                            ik_edited = true;
                             self.status_msg = Some((format!("Added IK: {cname}"), false));
                         }
                     });
@@ -484,6 +525,7 @@ impl CartoonApp {
                     ));
                     if ui.small_button(dir_label).clicked() {
                         chain.bend_sign = -chain.bend_sign;
+                        ik_edited = true;
                     }
                     if ui.small_button("✕").clicked() {
                         remove_idx = Some(idx);
@@ -492,10 +534,14 @@ impl CartoonApp {
             }
             if let Some(idx) = remove_idx {
                 ch.remove_ik_chain(idx);
+                ik_edited = true;
                 if self.active_ik_drag == Some(idx) {
                     self.active_ik_drag = None;
                 }
             }
+        }
+        if ik_edited {
+            self.mark_direct_dirty();
         }
     }
 
@@ -528,6 +574,7 @@ impl CartoonApp {
 
         let active_id = self.active_char_id;
         let mut pose_action: Option<EditAction> = None;
+        let mut bone_edited = false;
         let Some(ch) = self.scene.character_mut(active_id) else {
             return;
         };
@@ -537,7 +584,7 @@ impl CartoonApp {
         };
 
         ui.label("Rename:");
-        ui.text_edit_singleline(&mut bone.name);
+        bone_edited |= ui.text_edit_singleline(&mut bone.name).changed();
         ui.label(egui::RichText::new(format!("Bone ID: {}", bone.id)).weak());
         ui.add_space(6.0);
 
@@ -571,6 +618,7 @@ impl CartoonApp {
                 .changed()
             {
                 bone.min_rotation = mn.min(mx - 1.0).to_radians();
+                bone_edited = true;
             }
             ui.label("Max");
             if ui
@@ -578,11 +626,14 @@ impl CartoonApp {
                 .changed()
             {
                 bone.max_rotation = mx.max(mn + 1.0).to_radians();
+                bone_edited = true;
             }
         });
 
         ui.add_space(6.0);
-        ui.checkbox(&mut bone.pin_position, "Pin to Parent Socket");
+        bone_edited |= ui
+            .checkbox(&mut bone.pin_position, "Pin to Parent Socket")
+            .changed();
         if bone.pin_position {
             bone.local.position = bone.rest_position;
         } else {
@@ -593,6 +644,7 @@ impl CartoonApp {
                     .changed()
                 {
                     bone.rest_position.x = bone.local.position.x;
+                    bone_edited = true;
                 }
                 ui.label("Y");
                 if ui
@@ -600,12 +652,15 @@ impl CartoonApp {
                     .changed()
                 {
                     bone.rest_position.y = bone.local.position.y;
+                    bone_edited = true;
                 }
             });
         }
 
         ui.add_space(6.0);
-        ui.add(egui::Slider::new(&mut bone.length, 10.0..=220.0).text("Length"));
+        bone_edited |= ui
+            .add(egui::Slider::new(&mut bone.length, 10.0..=220.0).text("Length"))
+            .changed();
         if ui.button("Reset This Bone").clicked() {
             bone.local.position = bone.rest_position;
             bone.set_rotation_clamped(bone.rest_rotation);
@@ -619,6 +674,9 @@ impl CartoonApp {
             });
         }
 
+        if bone_edited {
+            self.mark_direct_dirty();
+        }
         if let Some(act) = pose_action {
             self.push_history(act);
             if self.auto_key {
@@ -641,6 +699,7 @@ impl CartoonApp {
 
         let mut moved_action: Option<EditAction> = None;
         let mut mesh_action: Option<EditAction> = None;
+        let mut sprite_edited = false;
         let mut pending_status: Option<(String, bool)> = None;
         let mut trigger_auto_bind = false;
         let mut trigger_remove_mesh = false;
@@ -655,9 +714,11 @@ impl CartoonApp {
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.label("Name:");
-            ui.text_edit_singleline(&mut sp.name);
+            sprite_edited |= ui.text_edit_singleline(&mut sp.name).changed();
             ui.label("File Path:");
-            if ui.text_edit_singleline(&mut sp.path).lost_focus() {
+            let path_resp = ui.text_edit_singleline(&mut sp.path);
+            sprite_edited |= path_resp.changed();
+            if path_resp.lost_focus() {
                 self.tex_cache.invalidate(&sp.path);
             }
 
@@ -674,17 +735,21 @@ impl CartoonApp {
                     if ui
                         .selectable_label(sp.bone_id.is_none(), "Free (World Layer)")
                         .clicked()
+                        && (sp.bone_id.is_some() || sp.character_id.is_some())
                     {
                         sp.bone_id = None;
                         sp.character_id = None;
+                        sprite_edited = true;
                     }
                     for (bid, bname) in &bone_options {
                         if ui
                             .selectable_label(sp.bone_id == Some(*bid), bname)
                             .clicked()
+                            && (sp.bone_id != Some(*bid) || sp.character_id != Some(active_id))
                         {
                             sp.bone_id = Some(*bid);
                             sp.character_id = Some(active_id);
+                            sprite_edited = true;
                         }
                     }
                 });
@@ -709,13 +774,20 @@ impl CartoonApp {
                 .changed()
             {
                 sp.rotation = deg.to_radians();
+                sprite_edited = true;
             }
-            ui.add(egui::Slider::new(&mut sp.scale, 0.05..=3.0).text("Scale"));
-            ui.add(egui::Slider::new(&mut sp.opacity, 0.0..=1.0).text("Opacity"));
-            ui.add(egui::DragValue::new(&mut sp.z_order).prefix("Layer Z: "));
+            sprite_edited |= ui
+                .add(egui::Slider::new(&mut sp.scale, 0.05..=3.0).text("Scale"))
+                .changed();
+            sprite_edited |= ui
+                .add(egui::Slider::new(&mut sp.opacity, 0.0..=1.0).text("Opacity"))
+                .changed();
+            sprite_edited |= ui
+                .add(egui::DragValue::new(&mut sp.z_order).prefix("Layer Z: "))
+                .changed();
             ui.horizontal(|ui| {
-                ui.checkbox(&mut sp.flip_x, "Flip X");
-                ui.checkbox(&mut sp.visible, "Visible");
+                sprite_edited |= ui.checkbox(&mut sp.flip_x, "Flip X").changed();
+                sprite_edited |= ui.checkbox(&mut sp.visible, "Visible").changed();
             });
 
             if moved {
@@ -951,6 +1023,9 @@ impl CartoonApp {
             }
         }
 
+        if sprite_edited {
+            self.mark_direct_dirty();
+        }
         if let Some(act) = moved_action {
             self.push_history(act);
         }
@@ -1158,9 +1233,15 @@ impl CartoonApp {
             .unwrap_or(0);
         ui.label(format!("Viseme Events: {ev_count}"));
         if ui.button("Clear Lip-Sync").clicked() {
+            let mut cleared = false;
             if let Some(c) = self.clips.get_mut(&self.active_char_id) {
-                c.mouth_events.clear();
-                c.audio_path = None;
+                if !c.mouth_events.is_empty() || c.audio_path.is_some() {
+                    c.mouth_events.clear();
+                    c.audio_path = None;
+                    cleared = true;
+                }
+            }
+            if cleared {
                 self.mark_direct_dirty();
             }
         }
