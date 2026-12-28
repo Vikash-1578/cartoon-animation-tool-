@@ -17,7 +17,7 @@ use crate::model::{
 };
 use crate::project::{load_project, save_project, ProjectFile};
 use crate::renderer::{draw_scene, hit_test_bone, hit_test_ik_handle, TextureCache, ViewTransform};
-use crate::rig::{solve_fk, solve_two_bone_ik, DEFAULT_IK_CHAINS};
+use crate::rig::{solve_fk, solve_fk_local, solve_two_bone_ik};
 use crate::story::demo_jungle_dhaba_story;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -720,7 +720,7 @@ impl CartoonApp {
 
         if let Some(ch) = self.scene.character(active_id) {
             ui.label(egui::RichText::new(format!("{} ({} bones)", ch.name, ch.bones.len())).weak());
-            egui::ScrollArea::vertical().show(ui, |ui| {
+            egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for (bone_id, depth) in ch.hierarchy_order() {
                     if let Some(bone) = ch.bone(bone_id) {
                         let indent = "  ".repeat(depth);
@@ -738,6 +738,55 @@ impl CartoonApp {
                     }
                 }
             });
+        }
+
+        ui.add_space(8.0);
+        ui.separator();
+        ui.strong("Two-Bone IK Chains");
+        let selected_lower = self.selected_bone;
+        if let Some(ch) = self.scene.character_mut(active_id) {
+            if let Some(lower_id) = selected_lower {
+                if let Some(parent_id) = ch.bone(lower_id).and_then(|b| b.parent) {
+                    let cname = format!(
+                        "{} IK",
+                        ch.bone(lower_id).map(|b| b.name.as_str()).unwrap_or("Chain")
+                    );
+                    ui.horizontal(|ui| {
+                        if ui.small_button("+ Add IK (CCW)").clicked() {
+                            if ch.add_ik_chain(&cname, parent_id, lower_id, 1.0) {
+                                self.status_msg = Some((format!("Added IK: {cname}"), false));
+                            }
+                        }
+                        if ui.small_button("+ Add IK (CW)").clicked() {
+                            if ch.add_ik_chain(&cname, parent_id, lower_id, -1.0) {
+                                self.status_msg = Some((format!("Added IK: {cname}"), false));
+                            }
+                        }
+                    });
+                } else {
+                    ui.label(egui::RichText::new("Select a child bone to create an IK chain.").small().weak());
+                }
+            }
+
+            let mut remove_idx: Option<usize> = None;
+            for (idx, chain) in ch.ik_chains.iter_mut().enumerate() {
+                ui.horizontal(|ui| {
+                    let dir_label = if chain.bend_sign >= 0.0 { "CCW" } else { "CW" };
+                    ui.label(format!("{} ({}→{})", chain.name, chain.upper_id, chain.lower_id));
+                    if ui.small_button(dir_label).clicked() {
+                        chain.bend_sign = -chain.bend_sign;
+                    }
+                    if ui.small_button("✕").clicked() {
+                        remove_idx = Some(idx);
+                    }
+                });
+            }
+            if let Some(idx) = remove_idx {
+                ch.remove_ik_chain(idx);
+                if self.active_ik_drag == Some(idx) {
+                    self.active_ik_drag = None;
+                }
+            }
         }
     }
 
@@ -1390,7 +1439,7 @@ impl CartoonApp {
                     if let Some(ik_idx) = hit_test_ik_handle(ch, view, pointer) {
                         self.active_ik_drag = Some(ik_idx);
                         self.active_bone_drag = None;
-                        self.selected_bone = Some(DEFAULT_IK_CHAINS[ik_idx].lower_id);
+                        self.selected_bone = ch.ik_chains.get(ik_idx).map(|c| c.lower_id);
                         self.playing = false;
                     } else if self.show_bones {
                         if let Some(bid) = hit_test_bone(ch, view, pointer) {
@@ -1415,7 +1464,7 @@ impl CartoonApp {
             if let (Some(pointer), Some(ch)) = (response.interact_pointer_pos(), self.scene.character(active_id)) {
                 if self.show_ik {
                     if let Some(ik_idx) = hit_test_ik_handle(ch, view, pointer) {
-                        self.selected_bone = Some(DEFAULT_IK_CHAINS[ik_idx].lower_id);
+                        self.selected_bone = ch.ik_chains.get(ik_idx).map(|c| c.lower_id);
                     } else if self.show_bones {
                         if let Some(bid) = hit_test_bone(ch, view, pointer) {
                             self.selected_bone = Some(bid);
@@ -1434,19 +1483,17 @@ impl CartoonApp {
             if let Some(ik_idx) = self.active_ik_drag {
                 if let (Some(pointer), Some(ch)) = (response.interact_pointer_pos(), self.scene.character_mut(active_id)) {
                     let target_world = view.screen_to_world(pointer);
-                    if solve_two_bone_ik(ch, &DEFAULT_IK_CHAINS[ik_idx], target_world) {
-                        pose_changed = true;
+                    if let Some(chain) = ch.ik_chains.get(ik_idx).cloned() {
+                        if solve_two_bone_ik(ch, &chain, target_world) {
+                            pose_changed = true;
+                        }
                     }
                 }
             } else if let Some(bone_id) = self.active_bone_drag {
                 if let (Some(pointer), Some(ch)) = (response.interact_pointer_pos(), self.scene.character_mut(active_id)) {
                     let target_world = view.screen_to_world(pointer);
                     let target_fk = crate::rig::world_to_char_fk(ch, target_world);
-                    let mut local_ch = ch.clone();
-                    local_ch.root_position = Vec2f::ZERO;
-                    local_ch.scale = 1.0;
-                    local_ch.flip_x = false;
-                    let world = solve_fk(&local_ch);
+                    let world = solve_fk_local(ch);
                     let parent_rot = ch
                         .bone(bone_id)
                         .and_then(|b| b.parent)

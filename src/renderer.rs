@@ -4,7 +4,7 @@ use eframe::egui::{self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, 
 
 use crate::draw_list::{build_scene_draw_list, resolve_sprite_corners, DrawCmd, DrawViewport};
 use crate::model::{Character, ColorRgba, Scene, Vec2f};
-use crate::rig::{ik_effector_world, solve_fk, WorldTransform, DEFAULT_IK_CHAINS};
+use crate::rig::{ik_effector_world, solve_fk, WorldTransform};
 use crate::sprites::load_rgba_image;
 
 fn to_color32(c: ColorRgba) -> Color32 {
@@ -319,12 +319,12 @@ fn rounded_rect_points(width: f32, height: f32, radius: f32, segs: usize) -> Vec
     pts
 }
 
-/// Hit-tests the 4 IK target handles (hands & feet) of a character.
+/// Hit-tests the character's IK target handles (`character.ik_chains`).
 pub fn hit_test_ik_handle(character: &Character, view: &ViewTransform, screen_pos: Pos2) -> Option<usize> {
     let world = solve_fk(character);
     let pick_radius = (15.0 * view.zoom).clamp(12.0, 22.0);
     let mut best: Option<(usize, f32)> = None;
-    for (idx, chain) in DEFAULT_IK_CHAINS.iter().enumerate() {
+    for (idx, chain) in character.ik_chains.iter().enumerate() {
         if let Some(pos_w) = ik_effector_world(chain, &world, character) {
             let dist = view.world_to_screen(pos_w).distance(screen_pos);
             if dist <= pick_radius && best.map_or(true, |(_, bd)| dist < bd) {
@@ -407,7 +407,7 @@ fn draw_ik_handles(
     active_ik: Option<usize>,
     hovered_ik: Option<usize>,
 ) {
-    for (idx, chain) in DEFAULT_IK_CHAINS.iter().enumerate() {
+    for (idx, chain) in character.ik_chains.iter().enumerate() {
         let Some(eff_world) = ik_effector_world(chain, world, character) else { continue; };
         let p = view.world_to_screen(eff_world);
         let is_active = active_ik == Some(idx);

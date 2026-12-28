@@ -353,12 +353,47 @@ fn default_hair_color() -> ColorRgba {
     ColorRgba::rgb(48, 38, 52)
 }
 
+/// Defines a serializable two-bone IK chain owned by a `Character`
+/// (e.g. Upper Arm -> Forearm, Thigh -> Shin, or any custom parent -> child bone pair).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct IkChain {
+    pub name: String,
+    pub upper_id: u32,
+    pub lower_id: u32,
+    /// +1.0 bends counter-clockwise (left elbow/knee), -1.0 bends clockwise (right elbow/knee).
+    pub bend_sign: f32,
+}
+
+impl IkChain {
+    pub fn new(name: impl Into<String>, upper_id: u32, lower_id: u32, bend_sign: f32) -> Self {
+        Self {
+            name: name.into(),
+            upper_id,
+            lower_id,
+            bend_sign: if bend_sign >= 0.0 { 1.0 } else { -1.0 },
+        }
+    }
+}
+
+/// Returns the standard 4 IK chains for built-in humanoid character presets.
+pub fn default_humanoid_ik_chains() -> Vec<IkChain> {
+    vec![
+        IkChain::new("Hand L IK", 4, 5, 1.0),
+        IkChain::new("Hand R IK", 6, 7, -1.0),
+        IkChain::new("Foot L IK", 8, 9, 1.0),
+        IkChain::new("Foot R IK", 10, 11, -1.0),
+    ]
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Character {
     pub id: u32,
     pub name: String,
     pub root_position: Vec2f,
     pub bones: Vec<Bone>,
+    /// Per-character two-bone IK chains (supports custom bone IDs and blank rigs).
+    #[serde(default)]
+    pub ik_chains: Vec<IkChain>,
     pub mouth_shape: MouthShape,
     pub blinking: bool,
     #[serde(default = "default_one")]
@@ -412,7 +447,7 @@ impl Character {
         self.blinking = false;
     }
 
-    /// Enforces rotation limits and pinned attachment positions on every bone.
+    /// Enforces rotation limits, pinned attachment positions, and removes dangling IK chains.
     pub fn enforce_all_constraints(&mut self) {
         if !self.scale.is_finite() || self.scale < 0.25 {
             self.scale = 1.0;
@@ -421,6 +456,13 @@ impl Character {
         for bone in &mut self.bones {
             bone.enforce_constraints();
         }
+        // Remove any IK chain referencing missing/invalid bone pairs
+        let valid_ids: std::collections::HashSet<u32> = self.bones.iter().map(|b| b.id).collect();
+        self.ik_chains.retain(|c| {
+            c.upper_id != c.lower_id
+                && valid_ids.contains(&c.upper_id)
+                && valid_ids.contains(&c.lower_id)
+        });
     }
 
     /// Updates attachment colors by role name (skin/shirt/pants/shoe) cleanly.
@@ -523,7 +565,7 @@ impl Character {
         id
     }
 
-    /// Removes a bone and cleanly re-parents its direct children to the deleted bone's parent.
+    /// Removes a bone, re-parents its direct children, and removes any IK chain referencing it.
     pub fn delete_bone(&mut self, bone_id: u32) -> bool {
         if self.bones.len() <= 1 {
             return false;
@@ -538,7 +580,42 @@ impl Character {
                 b.parent = removed_parent;
             }
         }
+        self.ik_chains
+            .retain(|chain| chain.upper_id != bone_id && chain.lower_id != bone_id);
         true
+    }
+
+    /// Adds a custom 2-bone IK chain if both bones exist and `lower` is a child of `upper`.
+    /// Returns `true` if added, `false` if invalid or duplicate.
+    pub fn add_ik_chain(&mut self, name: impl Into<String>, upper_id: u32, lower_id: u32, bend_sign: f32) -> bool {
+        if upper_id == lower_id {
+            return false;
+        }
+        let has_upper = self.bone(upper_id).is_some();
+        let lower_parent_ok = self.bone(lower_id).and_then(|b| b.parent) == Some(upper_id);
+        if !has_upper || !lower_parent_ok {
+            return false;
+        }
+        if self
+            .ik_chains
+            .iter()
+            .any(|c| c.upper_id == upper_id && c.lower_id == lower_id)
+        {
+            return false;
+        }
+        self.ik_chains
+            .push(IkChain::new(name, upper_id, lower_id, bend_sign));
+        true
+    }
+
+    /// Removes the IK chain at `index` if present.
+    pub fn remove_ik_chain(&mut self, index: usize) -> bool {
+        if index < self.ik_chains.len() {
+            self.ik_chains.remove(index);
+            true
+        } else {
+            false
+        }
     }
 }
 
@@ -705,6 +782,7 @@ pub fn blank_scene() -> Scene {
         root_position: Vec2f::new(0.0, 40.0),
         rest_root_position: Vec2f::new(0.0, 40.0),
         bones: vec![root_bone],
+        ik_chains: Vec::new(),
         mouth_shape: MouthShape::Smile,
         blinking: false,
         scale: 1.0,
@@ -1092,6 +1170,7 @@ pub fn build_character(
         root_position: root_pos,
         rest_root_position: root_pos,
         bones,
+        ik_chains: default_humanoid_ik_chains(),
         mouth_shape: MouthShape::Smile,
         blinking: false,
         scale: 1.0,

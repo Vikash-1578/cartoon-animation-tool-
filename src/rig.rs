@@ -1,7 +1,7 @@
 use std::collections::{HashMap, HashSet};
 use std::f32::consts::TAU;
 
-use crate::model::{Character, Vec2f};
+use crate::model::{Character, IkChain, Vec2f};
 
 #[derive(Debug, Clone, Copy)]
 pub struct WorldTransform {
@@ -48,12 +48,6 @@ impl WorldTransform {
             origin_x: self.origin_x,
         }
     }
-
-    /// Returns the actual rendered world position of the bone's origin (accounting for `flip_x`).
-    #[allow(dead_code)]
-    pub fn world_origin(&self) -> Vec2f {
-        self.transform_point(Vec2f::ZERO)
-    }
 }
 
 /// Converts a world-space point into the character's unflipped, unscaled FK space.
@@ -70,45 +64,6 @@ pub fn world_to_char_fk(character: &Character, p: Vec2f) -> Vec2f {
     )
 }
 
-/// Defines a two-bone IK chain (e.g. Upper Arm -> Forearm, or Thigh -> Shin).
-#[derive(Debug, Clone, Copy)]
-pub struct IkChain {
-    #[allow(dead_code)]
-    pub name: &'static str,
-    pub upper_id: u32,
-    pub lower_id: u32,
-    /// +1.0 bends counter-clockwise (left elbow/knee), -1.0 bends clockwise (right elbow/knee).
-    pub bend_sign: f32,
-}
-
-/// Built-in two-bone IK chains for character arms and legs.
-pub const DEFAULT_IK_CHAINS: &[IkChain] = &[
-    IkChain {
-        name: "Hand L IK",
-        upper_id: 4, // Upper Arm L
-        lower_id: 5, // Forearm L
-        bend_sign: 1.0,
-    },
-    IkChain {
-        name: "Hand R IK",
-        upper_id: 6, // Upper Arm R
-        lower_id: 7, // Forearm R
-        bend_sign: -1.0,
-    },
-    IkChain {
-        name: "Foot L IK",
-        upper_id: 8, // Thigh L
-        lower_id: 9, // Shin L
-        bend_sign: 1.0,
-    },
-    IkChain {
-        name: "Foot R IK",
-        upper_id: 10, // Thigh R
-        lower_id: 11, // Shin R
-        bend_sign: -1.0,
-    },
-];
-
 /// Wraps `angle` by multiples of 2*PI so it lies as close as possible to `reference`.
 fn unwrap_near(angle: f32, reference: f32) -> f32 {
     let mut a = angle;
@@ -121,20 +76,10 @@ fn unwrap_near(angle: f32, reference: f32) -> f32 {
     a
 }
 
-/// Forward Kinematics (FK) solver: converts every bone's local transform into world space.
-pub fn solve_fk(character: &Character) -> HashMap<u32, WorldTransform> {
+fn solve_fk_with_root(character: &Character, root: WorldTransform) -> HashMap<u32, WorldTransform> {
     let by_id: HashMap<u32, &_> = character.bones.iter().map(|b| (b.id, b)).collect();
     let mut solved: HashMap<u32, WorldTransform> = HashMap::with_capacity(character.bones.len());
     let mut visiting: HashSet<u32> = HashSet::new();
-
-    let s = character.scale.max(0.1);
-    let root = WorldTransform {
-        position: character.root_position,
-        rotation: 0.0,
-        scale: Vec2f::new(s, s),
-        flip_x: character.flip_x,
-        origin_x: character.root_position.x,
-    };
 
     fn solve_one(
         id: u32,
@@ -173,17 +118,37 @@ pub fn solve_fk(character: &Character) -> HashMap<u32, WorldTransform> {
     solved
 }
 
-/// Solves FK in unscaled, unflipped character space (used internally by IK solver).
-fn solve_fk_local(character: &Character) -> HashMap<u32, WorldTransform> {
-    let mut temp = character.clone();
-    temp.root_position = Vec2f::ZERO;
-    temp.scale = 1.0;
-    temp.flip_x = false;
-    solve_fk(&temp)
+/// Forward Kinematics (FK) solver: converts every bone's local transform into world space.
+pub fn solve_fk(character: &Character) -> HashMap<u32, WorldTransform> {
+    let s = character.scale.max(0.1);
+    let root = WorldTransform {
+        position: character.root_position,
+        rotation: 0.0,
+        scale: Vec2f::new(s, s),
+        flip_x: character.flip_x,
+        origin_x: character.root_position.x,
+    };
+    solve_fk_with_root(character, root)
+}
+
+/// Solves FK directly in unscaled, unflipped character space with zero `Character` cloning.
+pub fn solve_fk_local(character: &Character) -> HashMap<u32, WorldTransform> {
+    let root = WorldTransform {
+        position: Vec2f::ZERO,
+        rotation: 0.0,
+        scale: Vec2f::ONE,
+        flip_x: false,
+        origin_x: 0.0,
+    };
+    solve_fk_with_root(character, root)
 }
 
 /// Returns the world-space position of an IK chain's end effector (tip of the lower bone).
-pub fn ik_effector_world(chain: &IkChain, world: &HashMap<u32, WorldTransform>, character: &Character) -> Option<Vec2f> {
+pub fn ik_effector_world(
+    chain: &IkChain,
+    world: &HashMap<u32, WorldTransform>,
+    character: &Character,
+) -> Option<Vec2f> {
     let lower = character.bone(chain.lower_id)?;
     let wt = world.get(&chain.lower_id)?;
     Some(wt.tip(lower.length))
@@ -277,7 +242,7 @@ pub fn solve_two_bone_ik(character: &mut Character, chain: &IkChain, target_worl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::demo_scene;
+    use crate::model::{blank_scene, demo_scene, Bone, Transform2D};
 
     #[test]
     fn reset_pose_stands_straight_and_symmetric() {
@@ -323,7 +288,7 @@ mod tests {
     #[test]
     fn two_bone_ik_reaches_target_and_respects_limits() {
         let mut ch = demo_scene().characters.remove(0);
-        let arm_r = DEFAULT_IK_CHAINS[1];
+        let arm_r = ch.ik_chains[1].clone();
 
         let target = Vec2f::new(112.0, -58.0);
         assert!(solve_two_bone_ik(&mut ch, &arm_r, target));
@@ -349,7 +314,7 @@ mod tests {
         ch.scale = 0.85;
         ch.flip_x = true;
 
-        let arm_r = DEFAULT_IK_CHAINS[1];
+        let arm_r = ch.ik_chains[1].clone();
         let target = Vec2f::new(60.0, -25.0);
         assert!(solve_two_bone_ik(&mut ch, &arm_r, target));
 
@@ -362,7 +327,7 @@ mod tests {
     #[test]
     fn leg_ik_bends_knee_forward_correctly_within_limits() {
         let mut ch = demo_scene().characters.remove(0);
-        let leg_l = DEFAULT_IK_CHAINS[2];
+        let leg_l = ch.ik_chains[2].clone();
 
         let target = Vec2f::new(-55.0, 128.0);
         assert!(solve_two_bone_ik(&mut ch, &leg_l, target));
@@ -374,5 +339,72 @@ mod tests {
 
         let shin_l = ch.bone(leg_l.lower_id).unwrap();
         assert!(shin_l.local.rotation >= 0.0 && shin_l.local.rotation <= shin_l.max_rotation);
+    }
+
+    #[test]
+    fn custom_bone_ids_support_two_bone_ik() {
+        let mut ch = blank_scene().characters.remove(0);
+        assert!(ch.ik_chains.is_empty(), "Blank rig should start with no hardcoded IK chains");
+
+        ch.bones.push(Bone {
+            id: 100,
+            name: "Tail Base".into(),
+            parent: Some(1),
+            local: Transform2D {
+                position: Vec2f::new(20.0, 0.0),
+                rotation: 0.4,
+                scale: Vec2f::ONE,
+            },
+            length: 50.0,
+            rest_position: Vec2f::new(20.0, 0.0),
+            rest_rotation: 0.4,
+            min_rotation: -2.8,
+            max_rotation: 2.8,
+            pin_position: true,
+            attachments: vec![],
+        });
+        ch.bones.push(Bone {
+            id: 101,
+            name: "Tail Tip".into(),
+            parent: Some(100),
+            local: Transform2D {
+                position: Vec2f::new(50.0, 0.0),
+                rotation: 0.2,
+                scale: Vec2f::ONE,
+            },
+            length: 45.0,
+            rest_position: Vec2f::new(50.0, 0.0),
+            rest_rotation: 0.2,
+            min_rotation: -2.4,
+            max_rotation: 2.4,
+            pin_position: true,
+            attachments: vec![],
+        });
+
+        assert!(ch.add_ik_chain("Tail IK", 100, 101, 1.0));
+        let chain = ch.ik_chains[0].clone();
+        let target = Vec2f::new(52.0, -32.0);
+        assert!(solve_two_bone_ik(&mut ch, &chain, target));
+
+        let world = solve_fk(&ch);
+        let tip = ik_effector_world(&chain, &world, &ch).unwrap();
+        let err = ((tip.x - target.x).powi(2) + (tip.y - target.y).powi(2)).sqrt();
+        assert!(err < 1.5, "Custom bone ID IK error too high: {err}");
+    }
+
+    #[test]
+    fn deleting_bone_removes_referencing_ik_chain() {
+        let mut ch = demo_scene().characters.remove(0);
+        assert_eq!(ch.ik_chains.len(), 4);
+
+        // Delete Forearm R (id 7) -> Hand R IK (6 -> 7) must be automatically removed
+        assert!(ch.delete_bone(7));
+        assert_eq!(ch.ik_chains.len(), 3);
+        assert!(ch.ik_chains.iter().all(|c| c.upper_id != 7 && c.lower_id != 7));
+
+        // Delete Thigh L (id 8) -> Foot L IK (8 -> 9) must be automatically removed
+        assert!(ch.delete_bone(8));
+        assert_eq!(ch.ik_chains.len(), 2);
+        assert!(ch.ik_chains.iter().all(|c| c.upper_id != 8 && c.lower_id != 8));
     }
 }
