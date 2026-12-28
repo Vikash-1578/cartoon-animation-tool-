@@ -442,12 +442,28 @@ impl EditAction {
     }
 }
 
-/// Bounded command-based Undo/Redo stack.
+#[derive(Debug)]
+struct HistoryEntry {
+    before_state: u64,
+    after_state: u64,
+    action: EditAction,
+}
+
+/// Bounded command-based Undo/Redo stack with **unique monotonic state IDs**.
+///
+/// Unlike fragile `undo_stack.len()` comparisons, every committed edit receives a strictly unique
+/// `state_id: u64`. Therefore:
+/// - `Save -> Undo -> Different Edit` produces a new state ID != `saved_state_id` (stays dirty!).
+/// - Reaching history capacity never breaks dirty detection.
+/// - Undoing back to the exact saved state ID cleanly restores `dirty = false`.
+/// - Clearing/loading allocates a fresh state ID so old saved IDs can never collide.
 #[derive(Debug)]
 pub struct History {
-    undo_stack: Vec<EditAction>,
-    redo_stack: Vec<EditAction>,
+    undo_stack: Vec<HistoryEntry>,
+    redo_stack: Vec<HistoryEntry>,
     max_steps: usize,
+    current_state: u64,
+    next_state_id: u64,
 }
 
 impl Default for History {
@@ -462,12 +478,26 @@ impl History {
             undo_stack: Vec::new(),
             redo_stack: Vec::new(),
             max_steps: max_steps.max(1),
+            current_state: 1,
+            next_state_id: 2,
         }
+    }
+
+    pub fn current_state_id(&self) -> u64 {
+        self.current_state
     }
 
     pub fn push(&mut self, action: EditAction) {
         self.redo_stack.clear();
-        self.undo_stack.push(action);
+        let before_state = self.current_state;
+        let after_state = self.next_state_id;
+        self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
+        self.current_state = after_state;
+        self.undo_stack.push(HistoryEntry {
+            before_state,
+            after_state,
+            action,
+        });
         if self.undo_stack.len() > self.max_steps {
             let overflow = self.undo_stack.len() - self.max_steps;
             self.undo_stack.drain(0..overflow);
@@ -480,10 +510,11 @@ impl History {
         clips: &mut BTreeMap<u32, AnimationClip>,
         default_duration: f32,
     ) -> Option<&'static str> {
-        let action = self.undo_stack.pop()?;
-        let lbl = action.label();
-        action.apply_undo(scene, clips, default_duration);
-        self.redo_stack.push(action);
+        let entry = self.undo_stack.pop()?;
+        let lbl = entry.action.label();
+        entry.action.apply_undo(scene, clips, default_duration);
+        self.current_state = entry.before_state;
+        self.redo_stack.push(entry);
         Some(lbl)
     }
 
@@ -493,10 +524,11 @@ impl History {
         clips: &mut BTreeMap<u32, AnimationClip>,
         default_duration: f32,
     ) -> Option<&'static str> {
-        let action = self.redo_stack.pop()?;
-        let lbl = action.label();
-        action.apply_redo(scene, clips, default_duration);
-        self.undo_stack.push(action);
+        let entry = self.redo_stack.pop()?;
+        let lbl = entry.action.label();
+        entry.action.apply_redo(scene, clips, default_duration);
+        self.current_state = entry.after_state;
+        self.undo_stack.push(entry);
         Some(lbl)
     }
 
@@ -511,9 +543,12 @@ impl History {
     pub fn clear(&mut self) {
         self.undo_stack.clear();
         self.redo_stack.clear();
+        let fresh = self.next_state_id;
+        self.next_state_id = self.next_state_id.wrapping_add(1).max(1);
+        self.current_state = fresh;
     }
 
-    #[allow(dead_code)]
+    #[cfg(test)]
     pub fn undo_len(&self) -> usize {
         self.undo_stack.len()
     }
@@ -846,5 +881,78 @@ mod tests {
         hist.undo(&mut scene, &mut clips, 3.0);
         assert!(scene.characters[0].bone(7).is_some());
         assert_eq!(scene.characters[0].ik_chains.len(), 4);
+    }
+
+    #[test]
+    fn unique_state_id_fixes_save_undo_different_edit_and_capacity_truncation() {
+        let mut scene = demo_scene();
+        let mut clips = BTreeMap::new();
+        let mut hist = History::with_capacity(100);
+
+        // Build 10 edits and "save"
+        for i in 0..10u32 {
+            hist.push(EditAction::MoveSprite {
+                sprite_id: i,
+                before_offset: Vec2f::ZERO,
+                after_offset: Vec2f::new(i as f32, 0.0),
+            });
+        }
+        let saved_id = hist.current_state_id();
+        assert_eq!(hist.undo_len(), 10);
+
+        // Scenario 1: Save -> Edit -> Undo restores exact clean state
+        hist.push(EditAction::MoveSprite {
+            sprite_id: 99,
+            before_offset: Vec2f::ZERO,
+            after_offset: Vec2f::new(5.0, 0.0),
+        });
+        assert_ne!(hist.current_state_id(), saved_id);
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(hist.current_state_id(), saved_id);
+
+        // Scenario 2: Redo moves away again
+        hist.redo(&mut scene, &mut clips, 3.0);
+        assert_ne!(hist.current_state_id(), saved_id);
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_eq!(hist.current_state_id(), saved_id);
+
+        // Scenario 3 (INDEPENDENT AUDIT REGRESSION):
+        // Save -> Undo 1 -> Different edit => SAME undo_len (10), DIFFERENT state_id (MUST STAY DIRTY!)
+        hist.undo(&mut scene, &mut clips, 3.0);
+        assert_ne!(hist.current_state_id(), saved_id);
+        hist.push(EditAction::MoveSprite {
+            sprite_id: 777,
+            before_offset: Vec2f::ZERO,
+            after_offset: Vec2f::new(42.0, 0.0),
+        });
+        assert_eq!(hist.undo_len(), 10, "Same history length as saved");
+        assert_ne!(
+            hist.current_state_id(),
+            saved_id,
+            "Different edit after undo MUST NOT match saved state identity!"
+        );
+
+        // Scenario 4 & 5: Save -> 500 sequential edits past history capacity => bounded + stays dirty
+        let cap_saved = hist.current_state_id();
+        for i in 0..500u32 {
+            hist.push(EditAction::MoveSprite {
+                sprite_id: i,
+                before_offset: Vec2f::ZERO,
+                after_offset: Vec2f::new(1.0, 2.0),
+            });
+        }
+        assert_eq!(hist.undo_len(), 100, "History must remain bounded at 100");
+        assert_ne!(hist.current_state_id(), cap_saved);
+        // Undo all 100 kept steps -> still cannot accidentally match truncated cap_saved!
+        for _ in 0..100 {
+            assert!(hist.undo(&mut scene, &mut clips, 3.0).is_some());
+        }
+        assert_ne!(hist.current_state_id(), cap_saved);
+
+        // Scenario 6: Clear allocates fresh state ID so old saved ID never collides
+        let old_id = hist.current_state_id();
+        hist.clear();
+        assert_ne!(hist.current_state_id(), old_id);
+        assert_ne!(hist.current_state_id(), saved_id);
     }
 }
