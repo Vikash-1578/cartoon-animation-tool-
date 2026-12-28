@@ -1,10 +1,9 @@
-use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 use eframe::egui::{self, Color32, Vec2};
 
-use crate::model::{blank_scene, PlaceKind};
-use crate::project::{load_project, save_project, ProjectFile};
+use crate::model::PlaceKind;
+use crate::project::{save_project, ProjectFile};
 
 use super::{CartoonApp, ExportPreset, ToolMode};
 
@@ -50,22 +49,7 @@ impl CartoonApp {
                 ui.checkbox(&mut self.show_ik, "IK");
 
                 if ui.button("New Blank").clicked() {
-                    self.playing = false;
-                    self.scene = blank_scene();
-                    self.active_char_id = 1;
-                    self.selected_bone = Some(1);
-                    self.selected_sprite = None;
-                    self.clips = BTreeMap::new();
-                    self.duration = 4.0;
-                    self.current_time = 0.0;
-                    self.pan = Vec2::ZERO;
-                    self.zoom = 1.0;
-                    self.history.clear();
-                    self.mark_saved();
-                    self.status_msg = Some((
-                        "Created blank canvas! Draw or import PNG sprites & add bones.".into(),
-                        false,
-                    ));
+                    self.request_project_action(ctx, super::PendingProjectAction::NewBlank);
                 }
                 if ui.button("Reset Pose").clicked() {
                     self.playing = false;
@@ -104,31 +88,10 @@ impl CartoonApp {
                 }
                 if ui.button("Load").clicked() {
                     let path = PathBuf::from(self.project_path.trim());
-                    match load_project(&path) {
-                        Ok(project) => {
-                            self.playing = false;
-                            let resolved = project.resolve_clips();
-                            self.duration = project.max_duration();
-                            self.scene = project.scene;
-                            self.clips = resolved;
-                            self.current_time = self.current_time.clamp(0.0, self.duration);
-                            if let Some(first) = self.scene.characters.first() {
-                                self.active_char_id = first.id;
-                                self.selected_bone = first.bones.first().map(|b| b.id);
-                            }
-                            self.bg_path_input =
-                                self.scene.bg_image_path.clone().unwrap_or_default();
-                            self.history.clear();
-                            self.mark_saved();
-                            let total_keys: usize =
-                                self.clips.values().map(|c| c.keyframes.len()).sum();
-                            self.status_msg = Some((
-                                format!("Loaded: {} ({} keys)", path.display(), total_keys),
-                                false,
-                            ));
-                        }
-                        Err(e) => self.status_msg = Some((e, true)),
-                    }
+                    self.request_project_action(
+                        ctx,
+                        super::PendingProjectAction::LoadProject(path),
+                    );
                 }
 
                 ui.separator();

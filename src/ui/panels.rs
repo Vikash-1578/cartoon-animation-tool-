@@ -2,7 +2,6 @@ use std::path::PathBuf;
 
 use eframe::egui;
 
-use crate::demos::demo_jungle_dhaba_story;
 use crate::history::EditAction;
 use crate::lipsync::{analyze_wav_lipsync, generate_text_lipsync};
 use crate::mesh2d::{auto_bind_weights, SpriteMesh};
@@ -236,18 +235,10 @@ impl CartoonApp {
                 }
             });
             if ui.button("Load Demo: Jungle Dhaba").clicked() {
-                let st = demo_jungle_dhaba_story();
-                if let Some(shot) = st.shots.into_iter().next() {
-                    self.playing = false;
-                    self.scene = shot.scene;
-                    self.clips = shot.character_clips;
-                    self.duration = shot.duration.max(0.5);
-                    self.active_char_id = self.scene.characters.first().map(|c| c.id).unwrap_or(1);
-                    self.current_time = 0.0;
-                    self.history.clear();
-                    self.status_msg =
-                        Some(("Loaded multi-character Jungle Dhaba scene!".into(), false));
-                }
+                self.request_project_action(
+                    ui.ctx(),
+                    super::PendingProjectAction::LoadDemoJungleDhaba,
+                );
             }
 
             ui.add_space(8.0);
@@ -975,13 +966,14 @@ impl CartoonApp {
         let active_id = self.active_char_id;
         let mut root_action: Option<EditAction> = None;
         let mut face_changed = false;
+        let mut char_edited = false;
         let Some(ch) = self.scene.character_mut(active_id) else {
             return;
         };
 
         egui::ScrollArea::vertical().show(ui, |ui| {
             ui.label("Name:");
-            ui.text_edit_singleline(&mut ch.name);
+            char_edited |= ui.text_edit_singleline(&mut ch.name).changed();
 
             let before_pos = ch.root_position;
             let before_rest = ch.rest_root_position;
@@ -1014,8 +1006,10 @@ impl CartoonApp {
                 });
             }
 
-            ui.add(egui::Slider::new(&mut ch.scale, 0.4..=2.0).text("Scale"));
-            ui.checkbox(&mut ch.flip_x, "Flip Horizontal");
+            char_edited |= ui
+                .add(egui::Slider::new(&mut ch.scale, 0.4..=2.0).text("Scale"))
+                .changed();
+            char_edited |= ui.checkbox(&mut ch.flip_x, "Flip Horizontal").changed();
 
             ui.separator();
             ui.strong("Expression & Outfit");
@@ -1023,27 +1017,31 @@ impl CartoonApp {
                 .selected_text(ch.expression.label())
                 .show_ui(ui, |ui| {
                     for &ex in Expression::ALL {
-                        ui.selectable_value(&mut ch.expression, ex, ex.label());
+                        char_edited |= ui
+                            .selectable_value(&mut ch.expression, ex, ex.label())
+                            .changed();
                     }
                 });
             egui::ComboBox::from_id_salt("outfit_style_sel")
                 .selected_text(ch.outfit.label())
                 .show_ui(ui, |ui| {
                     for &o in OutfitKind::ALL {
-                        ui.selectable_value(&mut ch.outfit, o, o.label());
+                        char_edited |= ui.selectable_value(&mut ch.outfit, o, o.label()).changed();
                     }
                 });
             egui::ComboBox::from_id_salt("hair_style_sel")
                 .selected_text(ch.hair_style.label())
                 .show_ui(ui, |ui| {
                     for &h in HairStyle::ALL {
-                        ui.selectable_value(&mut ch.hair_style, h, h.label());
+                        char_edited |= ui
+                            .selectable_value(&mut ch.hair_style, h, h.label())
+                            .changed();
                     }
                 });
             ui.horizontal(|ui| {
-                ui.checkbox(&mut ch.has_mustache, "Mustache");
-                ui.checkbox(&mut ch.has_beard, "Beard");
-                ui.checkbox(&mut ch.has_bindi, "Bindi");
+                char_edited |= ui.checkbox(&mut ch.has_mustache, "Mustache").changed();
+                char_edited |= ui.checkbox(&mut ch.has_beard, "Beard").changed();
+                char_edited |= ui.checkbox(&mut ch.has_bindi, "Bindi").changed();
             });
             ui.horizontal(|ui| {
                 ui.label("Mouth:");
@@ -1056,11 +1054,13 @@ impl CartoonApp {
                                 .changed()
                             {
                                 face_changed = true;
+                                char_edited = true;
                             }
                         }
                     });
                 if ui.checkbox(&mut ch.blinking, "Blink").changed() {
                     face_changed = true;
+                    char_edited = true;
                 }
             });
 
@@ -1069,6 +1069,7 @@ impl CartoonApp {
                 ui.label("Hair Color:");
                 if ui.color_edit_button_srgb(&mut hc).changed() {
                     ch.hair_color = ColorRgba::rgb(hc[0], hc[1], hc[2]);
+                    char_edited = true;
                 }
             });
             for (label, part) in [
@@ -1083,15 +1084,23 @@ impl CartoonApp {
                     ui.label(label);
                     if ui.color_edit_button_srgb(&mut rgb).changed() {
                         ch.recolor(part, ColorRgba::rgb(rgb[0], rgb[1], rgb[2]));
+                        char_edited = true;
                     }
                 });
             }
 
             ui.separator();
-            ui.checkbox(&mut ch.show_bubble, "Show Speech Bubble");
-            ui.add(egui::TextEdit::multiline(&mut ch.speech_text).desired_rows(2));
+            char_edited |= ui
+                .checkbox(&mut ch.show_bubble, "Show Speech Bubble")
+                .changed();
+            char_edited |= ui
+                .add(egui::TextEdit::multiline(&mut ch.speech_text).desired_rows(2))
+                .changed();
         });
 
+        if char_edited {
+            self.mark_direct_dirty();
+        }
         if let Some(act) = root_action {
             self.push_history(act);
         }
@@ -1113,6 +1122,7 @@ impl CartoonApp {
                 ch.speech_text = self.dialogue_input.clone();
                 ch.show_bubble = true;
             }
+            self.mark_direct_dirty();
             self.status_msg = Some((format!("Generated {} lip-sync visemes!", count), false));
         }
 
@@ -1132,6 +1142,7 @@ impl CartoonApp {
                     self.duration = self.duration.max(dur.max(0.5));
                     self.sync_clip_durations();
                     self.current_time = 0.0;
+                    self.mark_direct_dirty();
                     self.status_msg = Some((
                         format!("Synced {} visemes ({:.2}s WAV)!", count, dur),
                         false,
@@ -1150,6 +1161,7 @@ impl CartoonApp {
             if let Some(c) = self.clips.get_mut(&self.active_char_id) {
                 c.mouth_events.clear();
                 c.audio_path = None;
+                self.mark_direct_dirty();
             }
         }
     }

@@ -64,6 +64,15 @@ impl ExportPreset {
     }
 }
 
+/// Destructive project replacement operation guarded by the unified unsaved-work dialog.
+#[derive(Debug, Clone)]
+pub(super) enum PendingProjectAction {
+    NewBlank,
+    LoadProject(PathBuf),
+    LoadDemoJungleDhaba,
+    CloseWindow,
+}
+
 /// Pending drag snapshot for batched single-step Undo/Redo.
 pub(super) enum PendingDrag {
     Bone {
@@ -137,13 +146,14 @@ pub struct CartoonApp {
     pub(super) selected_easing: Easing,
     pub(super) last_tick: Option<Instant>,
 
-    // Undo / Redo history & revision-based project safety
+    // Undo / Redo history & unique state-ID revision safety
     pub(super) history: History,
     pub(super) dirty: bool,
-    pub(super) saved_revision: usize,
+    pub(super) saved_state_id: u64,
     pub(super) direct_dirty_edits: u64,
     pub(super) last_autosave: Instant,
-    pub(super) show_close_confirm: bool,
+    pub(super) autosave_interval_secs: u64,
+    pub(super) pending_project_action: Option<PendingProjectAction>,
     pub(super) recovery_candidate: Option<PathBuf>,
     pub(super) export_cancel: Arc<std::sync::atomic::AtomicBool>,
     pub(super) framing_override: Option<crate::model::FramingMode>,
@@ -208,10 +218,11 @@ impl Default for CartoonApp {
             last_tick: None,
             history: History::default(),
             dirty: false,
-            saved_revision: 0,
+            saved_state_id: 1,
             direct_dirty_edits: 0,
             last_autosave: Instant::now(),
-            show_close_confirm: false,
+            autosave_interval_secs: 30,
+            pending_project_action: None,
             recovery_candidate: crate::project::has_recovery_file(std::path::Path::new(
                 "my_cartoon.cartoon.json",
             )),
@@ -251,12 +262,16 @@ impl CartoonApp {
     fn handle_close_guard(&mut self, ctx: &egui::Context) {
         if self.dirty && ctx.input(|i| i.viewport().close_requested()) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
-            self.show_close_confirm = true;
+            // Only open once (repeated Alt+F4 / close clicks do not stack duplicate dialogs).
+            if self.pending_project_action.is_none() {
+                self.pending_project_action = Some(PendingProjectAction::CloseWindow);
+            }
         }
     }
 
     fn maybe_autosave(&mut self) {
-        if self.dirty && self.last_autosave.elapsed().as_secs() >= 30 {
+        let interval = self.autosave_interval_secs.max(5);
+        if self.dirty && self.last_autosave.elapsed().as_secs() >= interval {
             let p = PathBuf::from(self.project_path.trim());
             let proj = crate::project::ProjectFile::new_multi(
                 self.scene.clone(),
@@ -267,6 +282,7 @@ impl CartoonApp {
             if let Err(e) = crate::project::save_autosave_atomic(&p, &proj) {
                 self.status_msg = Some((format!("Autosave failed: {e}"), true));
             }
+            // Autosave NEVER clears `self.dirty`! Only an explicit Save marks clean.
             self.last_autosave = Instant::now();
         }
     }
@@ -277,11 +293,12 @@ impl CartoonApp {
     }
 
     pub(super) fn sync_dirty_from_history(&mut self) {
-        self.dirty = self.direct_dirty_edits > 0 || self.history.undo_len() != self.saved_revision;
+        self.dirty =
+            self.direct_dirty_edits > 0 || self.history.current_state_id() != self.saved_state_id;
     }
 
     pub(super) fn mark_saved(&mut self) {
-        self.saved_revision = self.history.undo_len();
+        self.saved_state_id = self.history.current_state_id();
         self.direct_dirty_edits = 0;
         self.dirty = false;
     }
@@ -289,6 +306,97 @@ impl CartoonApp {
     pub(super) fn mark_direct_dirty(&mut self) {
         self.direct_dirty_edits = self.direct_dirty_edits.saturating_add(1);
         self.dirty = true;
+    }
+
+    pub(super) fn request_project_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: PendingProjectAction,
+    ) {
+        if self.dirty {
+            self.pending_project_action = Some(action);
+        } else {
+            self.execute_project_action(ctx, action);
+        }
+    }
+
+    pub(super) fn execute_project_action(
+        &mut self,
+        ctx: &egui::Context,
+        action: PendingProjectAction,
+    ) {
+        match action {
+            PendingProjectAction::NewBlank => {
+                self.playing = false;
+                self.scene = crate::model::blank_scene();
+                self.active_char_id = 1;
+                self.selected_bone = Some(1);
+                self.selected_sprite = None;
+                self.clips = BTreeMap::new();
+                self.duration = 4.0;
+                self.current_time = 0.0;
+                self.pan = Vec2::ZERO;
+                self.zoom = 1.0;
+                self.history.clear();
+                self.mark_saved();
+                self.status_msg = Some((
+                    "Created blank canvas! Draw or import PNG sprites & add bones.".into(),
+                    false,
+                ));
+            }
+            PendingProjectAction::LoadProject(path) => {
+                // Validate into a temporary `ProjectFile` first so corrupt files NEVER destroy open work!
+                match crate::project::load_project(&path) {
+                    Ok(project) => {
+                        self.playing = false;
+                        let resolved = project.resolve_clips();
+                        self.duration = project.max_duration();
+                        self.scene = project.scene;
+                        self.clips = resolved;
+                        self.current_time = self.current_time.clamp(0.0, self.duration);
+                        if let Some(first) = self.scene.characters.first() {
+                            self.active_char_id = first.id;
+                            self.selected_bone = first.bones.first().map(|b| b.id);
+                        }
+                        self.bg_path_input = self.scene.bg_image_path.clone().unwrap_or_default();
+                        self.project_path = path.to_string_lossy().to_string();
+                        self.history.clear();
+                        self.mark_saved();
+                        let total_keys: usize =
+                            self.clips.values().map(|c| c.keyframes.len()).sum();
+                        self.status_msg = Some((
+                            format!("Loaded: {} ({} keys)", path.display(), total_keys),
+                            false,
+                        ));
+                    }
+                    Err(e) => {
+                        self.status_msg = Some((
+                            format!("Load failed (current project preserved): {e}"),
+                            true,
+                        ));
+                    }
+                }
+            }
+            PendingProjectAction::LoadDemoJungleDhaba => {
+                let st = crate::demos::demo_jungle_dhaba_story();
+                if let Some(shot) = st.shots.into_iter().next() {
+                    self.playing = false;
+                    self.scene = shot.scene;
+                    self.clips = shot.character_clips;
+                    self.duration = shot.duration.max(0.5);
+                    self.active_char_id = self.scene.characters.first().map(|c| c.id).unwrap_or(1);
+                    self.current_time = 0.0;
+                    self.history.clear();
+                    self.mark_saved();
+                    self.status_msg =
+                        Some(("Loaded multi-character Jungle Dhaba scene!".into(), false));
+                }
+            }
+            PendingProjectAction::CloseWindow => {
+                self.dirty = false;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
     }
 
     fn draw_safety_dialogs(&mut self, ctx: &egui::Context) {
@@ -304,19 +412,29 @@ impl CartoonApp {
                     ));
                     ui.horizontal(|ui| {
                         if ui.button("Recover").clicked() {
-                            if let Ok(proj) = crate::project::load_project(&rec_path) {
-                                self.duration = proj.max_duration();
-                                self.clips = proj.resolve_clips();
-                                self.scene = proj.scene;
-                                if let Some(first) = self.scene.characters.first() {
-                                    self.active_char_id = first.id;
-                                    self.selected_bone = first.bones.first().map(|b| b.id);
+                            match crate::project::load_project(&rec_path) {
+                                Ok(proj) => {
+                                    self.duration = proj.max_duration();
+                                    self.clips = proj.resolve_clips();
+                                    self.scene = proj.scene;
+                                    if let Some(first) = self.scene.characters.first() {
+                                        self.active_char_id = first.id;
+                                        self.selected_bone = first.bones.first().map(|b| b.id);
+                                    }
+                                    self.history.clear();
+                                    // Recovered session is unsaved until explicit Save!
+                                    self.mark_direct_dirty();
+                                    self.status_msg = Some((
+                                        "Recovered unsaved session from autosave! Remember to Save.".into(),
+                                        false,
+                                    ));
                                 }
-                                self.dirty = true;
-                                self.status_msg = Some((
-                                    "Recovered unsaved session from autosave!".into(),
-                                    false,
-                                ));
+                                Err(e) => {
+                                    self.status_msg = Some((
+                                        format!("Recovery file is invalid (current project preserved): {e}"),
+                                        true,
+                                    ));
+                                }
                             }
                             self.recovery_candidate = None;
                         }
@@ -324,19 +442,28 @@ impl CartoonApp {
                             let _ = std::fs::remove_file(&rec_path);
                             self.recovery_candidate = None;
                         }
+                        if ui.button("Cancel").clicked() {
+                            self.recovery_candidate = None;
+                        }
                     });
                 });
         }
 
-        if self.show_close_confirm {
-            egui::Window::new("Unsaved Changes")
+        if let Some(pending) = self.pending_project_action.clone() {
+            let prompt_title = match &pending {
+                PendingProjectAction::NewBlank => "Unsaved Changes — New Blank",
+                PendingProjectAction::LoadProject(_) => "Unsaved Changes — Load Project",
+                PendingProjectAction::LoadDemoJungleDhaba => "Unsaved Changes — Load Demo",
+                PendingProjectAction::CloseWindow => "Unsaved Changes — Exit",
+            };
+            egui::Window::new(prompt_title)
                 .collapsible(false)
                 .resizable(false)
                 .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
                 .show(ctx, |ui| {
-                    ui.label("You have unsaved changes. Save before closing?");
+                    ui.label("You have unsaved changes. Save before continuing?");
                     ui.horizontal(|ui| {
-                        if ui.button("Save & Close").clicked() {
+                        if ui.button("Save").clicked() {
                             let path = PathBuf::from(self.project_path.trim());
                             let project = crate::project::ProjectFile::new_multi(
                                 self.scene.clone(),
@@ -344,19 +471,28 @@ impl CartoonApp {
                                 self.active_char_id,
                                 self.duration,
                             );
-                            if crate::project::save_project(&path, &project).is_ok() {
-                                self.dirty = false;
-                                self.show_close_confirm = false;
-                                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                            match crate::project::save_project(&path, &project) {
+                                Ok(()) => {
+                                    self.mark_saved();
+                                    self.pending_project_action = None;
+                                    self.execute_project_action(ctx, pending.clone());
+                                }
+                                Err(e) => {
+                                    // NEVER continue with destructive action after a failed save!
+                                    self.status_msg = Some((
+                                        format!("Save failed — action cancelled to protect your work: {e}"),
+                                        true,
+                                    ));
+                                    self.pending_project_action = None;
+                                }
                             }
                         }
-                        if ui.button("Discard & Close").clicked() {
-                            self.dirty = false;
-                            self.show_close_confirm = false;
-                            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+                        if ui.button("Discard").clicked() {
+                            self.pending_project_action = None;
+                            self.execute_project_action(ctx, pending.clone());
                         }
                         if ui.button("Cancel").clicked() {
-                            self.show_close_confirm = false;
+                            self.pending_project_action = None;
                         }
                     });
                 });
