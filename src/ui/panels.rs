@@ -85,6 +85,7 @@ impl CartoonApp {
                         opacity: 1.0,
                         visible: true,
                         z_order: id as i32,
+                        mesh: None,
                     };
                     self.scene.sprites.push(sp.clone());
                     self.history.push(EditAction::AddSprite { sprite: sp });
@@ -317,11 +318,16 @@ impl CartoonApp {
             }
             if ui.small_button("Delete").clicked() {
                 if let Some(bid) = self.selected_bone {
+                    let mut deleted = false;
                     if let Some(ch) = self.scene.character_mut(active_id) {
                         if ch.delete_bone(bid) {
                             self.selected_bone = ch.bones.first().map(|b| b.id);
                             self.active_ik_drag = None;
+                            deleted = true;
                         }
+                    }
+                    if deleted {
+                        self.scene.sanitize_meshes_after_bone_delete(active_id, bid);
                     }
                 }
             }

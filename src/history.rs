@@ -354,6 +354,7 @@ mod tests {
             bone_id: Some(3), character_id: Some(1),
             offset: Vec2f::ZERO, rotation: 0.0, scale: 1.0,
             flip_x: false, opacity: 1.0, visible: true, z_order: 1,
+            mesh: None,
         };
         scene.sprites.push(sp.clone());
         hist.push(EditAction::AddSprite { sprite: sp.clone() });

@@ -5,7 +5,7 @@ use std::process::{Command, Stdio};
 use std::sync::Arc;
 
 use crate::anim::AnimationClip;
-use crate::draw_list::{build_scene_draw_list, resolve_sprite_corners, DrawCmd, DrawViewport};
+use crate::draw_list::{build_scene_draw_list_with_sizes, resolve_sprite_corners, DrawCmd, DrawViewport};
 use crate::model::{ColorRgba, Scene, Vec2f};
 use crate::sprites::{sample_bilinear, ImageCache};
 
@@ -374,6 +374,67 @@ impl Canvas {
         }
     }
 
+    fn draw_textured_triangle(
+        &mut self,
+        img: &image::RgbaImage,
+        v0: (Vec2f, Vec2f),
+        v1: (Vec2f, Vec2f),
+        v2: (Vec2f, Vec2f),
+        opacity: f32,
+    ) {
+        let (p0, uv0) = v0;
+        let (p1, uv1) = v1;
+        let (p2, uv2) = v2;
+        if !(p0.x.is_finite()
+            && p0.y.is_finite()
+            && p1.x.is_finite()
+            && p1.y.is_finite()
+            && p2.x.is_finite()
+            && p2.y.is_finite())
+        {
+            return;
+        }
+        let area = (p1.x - p0.x) * (p2.y - p0.y) - (p2.x - p0.x) * (p1.y - p0.y);
+        if area.abs() < 1e-4 || !area.is_finite() {
+            return;
+        }
+        let min_x = p0.x.min(p1.x).min(p2.x).floor().max(0.0) as i32;
+        let min_y = p0.y.min(p1.y).min(p2.y).floor().max(0.0) as i32;
+        let max_x = p0.x.max(p1.x).max(p2.x).ceil().min(self.width as f32 - 1.0) as i32;
+        let max_y = p0.y.max(p1.y).max(p2.y).ceil().min(self.height as f32 - 1.0) as i32;
+        if min_x > max_x || min_y > max_y {
+            return;
+        }
+
+        let inv_area = 1.0 / area;
+        let op = opacity.clamp(0.0, 1.0);
+        let eps = -1e-4_f32;
+
+        for y in min_y..=max_y {
+            let py = y as f32 + 0.5;
+            for x in min_x..=max_x {
+                let px = x as f32 + 0.5;
+                let w0 = ((p1.x - px) * (p2.y - py) - (p2.x - px) * (p1.y - py)) * inv_area;
+                let w1 = ((p2.x - px) * (p0.y - py) - (p0.x - px) * (p2.y - py)) * inv_area;
+                let w2 = 1.0 - w0 - w1;
+                if w0 >= eps && w1 >= eps && w2 >= eps {
+                    let u = (w0 * uv0.x + w1 * uv1.x + w2 * uv2.x).clamp(0.0, 1.0);
+                    let v = (w0 * uv0.y + w1 * uv1.y + w2 * uv2.y).clamp(0.0, 1.0);
+                    let sp = sample_bilinear(img, u, v);
+                    let a = sp[3] * op;
+                    if a > 2.0 {
+                        self.blend_px(
+                            x,
+                            y,
+                            ColorRgba::rgba(sp[0] as u8, sp[1] as u8, sp[2] as u8, a as u8),
+                            1.0,
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     fn draw_speech_bubble(&mut self, anchor: Vec2f, text: &str, tail_dir: f32, font_size: f32) {
         let scale = (font_size / 7.5).round().max(1.0) as i32;
         let char_w = 6 * scale;
@@ -529,7 +590,9 @@ pub(crate) fn render_frame_into(
 ) {
     canvas.clear();
     let vp = DrawViewport::for_export(scene, canvas.width, canvas.height);
-    let cmds = build_scene_draw_list(scene, time_sec, &vp);
+    let cmds = build_scene_draw_list_with_sizes(scene, time_sec, &vp, |p| {
+        cache.get(p).map(|img| (img.width() as f32, img.height() as f32))
+    });
 
     for cmd in &cmds {
         match cmd {
@@ -600,6 +663,17 @@ pub(crate) fn render_frame_into(
             DrawCmd::SpriteQuad { path, corners, opacity } => {
                 if let Some(img) = cache.get(path) {
                     canvas.blit_sprite_quad(img, corners, *opacity);
+                }
+            }
+            DrawCmd::TexturedMesh { path, vertices, indices, opacity } => {
+                if let Some(img) = cache.get(path) {
+                    let vcount = vertices.len();
+                    for &[i0, i1, i2] in indices {
+                        let (a, b, c) = (i0 as usize, i1 as usize, i2 as usize);
+                        if a < vcount && b < vcount && c < vcount {
+                            canvas.draw_textured_triangle(img, vertices[a], vertices[b], vertices[c], *opacity);
+                        }
+                    }
                 }
             }
             DrawCmd::SpeechBubble { anchor, text, tail_dir, font_size } => {
@@ -767,8 +841,8 @@ mod tests {
         scene.characters[0].show_bubble = true;
 
         let vp = DrawViewport::for_export(&scene, 640, 360);
-        let cmds_t0 = build_scene_draw_list(&scene, 0.0, &vp);
-        let cmds_t1 = build_scene_draw_list(&scene, 1.0, &vp);
+        let cmds_t0 = crate::draw_list::build_scene_draw_list(&scene, 0.0, &vp);
+        let cmds_t1 = crate::draw_list::build_scene_draw_list(&scene, 1.0, &vp);
 
         // Identical command count across time for same scene
         assert_eq!(cmds_t0.len(), cmds_t1.len());
@@ -836,5 +910,114 @@ mod tests {
         apply_character_clips(&mut scene, &clips, 0.5);
         let buf = render_frame_rgba(&scene, 160, 90);
         assert_eq!(buf.len(), 160 * 90 * 4);
+    }
+
+    #[test]
+    fn textured_mesh_renders_distinct_pixels_when_bent_and_handles_oob_triangles() {
+        use crate::mesh2d::{auto_bind_weights, SpriteMesh};
+        use crate::model::{blank_scene, Bone, SpriteLayer, Transform2D};
+
+        // Write a tiny RGBA PNG into temp dir so render_frame_rgba loads it identically to preview
+        let tmp_png = std::env::temp_dir().join("cartoon_maker_mesh_test.png");
+        let mut img = image::RgbaImage::new(64, 16);
+        for y in 0..16u32 {
+            for x in 0..64u32 {
+                let r = ((x * 255) / 63) as u8;
+                let g = ((y * 255) / 15) as u8;
+                img.put_pixel(x, y, image::Rgba([r, g, 180, 255]));
+            }
+        }
+        img.save(&tmp_png).expect("save temp mesh test PNG");
+        let png_path = tmp_png.to_string_lossy().to_string();
+
+        let mut scene = blank_scene();
+        scene.show_builtin_shapes = false;
+        let ch = &mut scene.characters[0];
+        ch.root_position = Vec2f::ZERO;
+        ch.rest_root_position = Vec2f::ZERO;
+        ch.bones = vec![
+            Bone {
+                id: 1,
+                name: "Upper".into(),
+                parent: None,
+                local: Transform2D { position: Vec2f::ZERO, rotation: 0.0, scale: Vec2f::ONE },
+                length: 100.0,
+                rest_position: Vec2f::ZERO,
+                rest_rotation: 0.0,
+                min_rotation: -std::f32::consts::PI,
+                max_rotation: std::f32::consts::PI,
+                pin_position: false,
+                attachments: vec![],
+            },
+            Bone {
+                id: 2,
+                name: "Lower".into(),
+                parent: Some(1),
+                local: Transform2D { position: Vec2f::new(100.0, 0.0), rotation: 0.0, scale: Vec2f::ONE },
+                length: 100.0,
+                rest_position: Vec2f::new(100.0, 0.0),
+                rest_rotation: 0.0,
+                min_rotation: -std::f32::consts::PI,
+                max_rotation: std::f32::consts::PI,
+                pin_position: true,
+                attachments: vec![],
+            },
+        ];
+
+        let mut sprite = SpriteLayer {
+            id: 1,
+            name: "Arm".into(),
+            path: png_path,
+            bone_id: Some(1),
+            character_id: Some(ch.id),
+            offset: Vec2f::new(100.0, 0.0),
+            rotation: 0.0,
+            scale: 3.125, // 64*3.125 = 200px wide, 16*3.125 = 50px tall
+            flip_x: false,
+            opacity: 1.0,
+            visible: true,
+            z_order: 1,
+            mesh: None,
+        };
+        let mut mesh = SpriteMesh::generate_grid(6, 2);
+        auto_bind_weights(&mut mesh, &sprite, (64.0, 16.0), ch, &[1, 2], 35.0);
+        sprite.mesh = Some(mesh);
+        scene.sprites.push(sprite);
+
+        let unbent_rgba = render_frame_rgba(&scene, 320, 180);
+
+        scene.characters[0].bone_mut(2).unwrap().local.rotation = std::f32::consts::FRAC_PI_2;
+        let bent_rgba = render_frame_rgba(&scene, 320, 180);
+
+        assert_ne!(
+            unbent_rgba, bent_rgba,
+            "Bent TexturedMesh must render distinct pixels from unbent mesh"
+        );
+
+        // Verify out-of-bounds, degenerate, and non-finite triangles never panic
+        let mut canvas = Canvas::new(64, 64);
+        canvas.draw_textured_triangle(
+            &img,
+            (Vec2f::new(-500.0, -500.0), Vec2f::new(0.0, 0.0)),
+            (Vec2f::new(500.0, -200.0), Vec2f::new(1.0, 0.0)),
+            (Vec2f::new(10.0, 800.0), Vec2f::new(0.5, 1.0)),
+            1.0,
+        );
+        canvas.draw_textured_triangle(
+            &img,
+            (Vec2f::new(10.0, 10.0), Vec2f::new(0.0, 0.0)),
+            (Vec2f::new(20.0, 20.0), Vec2f::new(0.5, 0.5)),
+            (Vec2f::new(30.0, 30.0), Vec2f::new(1.0, 1.0)),
+            1.0,
+        );
+        canvas.draw_textured_triangle(
+            &img,
+            (Vec2f::new(f32::NAN, 0.0), Vec2f::new(0.0, 0.0)),
+            (Vec2f::new(10.0, 0.0), Vec2f::new(1.0, 0.0)),
+            (Vec2f::new(0.0, 10.0), Vec2f::new(0.0, 1.0)),
+            1.0,
+        );
+
+        let _ = std::fs::remove_file(&tmp_png);
     }
 }

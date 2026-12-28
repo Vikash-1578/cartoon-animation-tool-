@@ -657,6 +657,9 @@ pub struct SpriteLayer {
     pub visible: bool,
     #[serde(default)]
     pub z_order: i32,
+    /// Optional 2D deformable mesh (Linear Blend Skinning) for smooth bending.
+    #[serde(default)]
+    pub mesh: Option<crate::mesh2d::SpriteMesh>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -753,6 +756,18 @@ impl Scene {
 
     pub fn character_mut(&mut self, id: u32) -> Option<&mut Character> {
         self.characters.iter_mut().find(|c| c.id == id)
+    }
+
+    /// Removes weights referencing a deleted bone from all skinned sprite meshes bound to that character.
+    #[allow(dead_code)]
+    pub fn sanitize_meshes_after_bone_delete(&mut self, character_id: u32, bone_id: u32) {
+        for sprite in &mut self.sprites {
+            if let Some(ref mut mesh) = sprite.mesh {
+                if mesh.bind_character_id == character_id {
+                    mesh.prune_deleted_bone(bone_id);
+                }
+            }
+        }
     }
 }
 

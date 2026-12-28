@@ -4,6 +4,7 @@ mod draw_list;
 mod export;
 mod history;
 mod lipsync;
+mod mesh2d;
 mod model;
 mod project;
 mod renderer;

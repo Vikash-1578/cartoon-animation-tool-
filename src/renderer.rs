@@ -2,7 +2,7 @@ use std::collections::HashMap;
 
 use eframe::egui::{self, Color32, ColorImage, Mesh, Painter, Pos2, Rect, Shape, Stroke, TextureHandle, TextureOptions, Vec2};
 
-use crate::draw_list::{build_scene_draw_list, resolve_sprite_corners, DrawCmd, DrawViewport};
+use crate::draw_list::{build_scene_draw_list_with_sizes, resolve_sprite_corners, DrawCmd, DrawViewport};
 use crate::model::{Character, ColorRgba, Scene, Vec2f};
 use crate::rig::{ik_effector_world, solve_fk, WorldTransform};
 use crate::sprites::load_rgba_image;
@@ -47,6 +47,24 @@ impl TextureCache {
 
     pub fn invalidate(&mut self, path: &str) {
         self.textures.remove(path.trim());
+    }
+
+    pub fn size_of(&self, path: &str) -> Option<(f32, f32)> {
+        self.textures
+            .get(path.trim())
+            .and_then(|o| o.as_ref())
+            .map(|t| {
+                let s = t.size_vec2();
+                (s.x, s.y)
+            })
+    }
+
+    pub fn preload_mesh_sprites(&mut self, ctx: &egui::Context, scene: &Scene) {
+        for sp in &scene.sprites {
+            if sp.visible && sp.mesh.is_some() {
+                let _ = self.get_or_load(ctx, &sp.path);
+            }
+        }
     }
 }
 
@@ -102,7 +120,8 @@ pub fn draw_scene(
     hovered_ik: Option<usize>,
 ) {
     let vp = view.to_draw_viewport(rect);
-    let cmds = build_scene_draw_list(scene, time_sec, &vp);
+    tex_cache.preload_mesh_sprites(ctx, scene);
+    let cmds = build_scene_draw_list_with_sizes(scene, time_sec, &vp, |p| tex_cache.size_of(p));
 
     for cmd in &cmds {
         render_cmd(ctx, painter, rect, tex_cache, cmd);
@@ -275,6 +294,30 @@ fn render_cmd(
                 mesh.add_triangle(0, 1, 2);
                 mesh.add_triangle(0, 2, 3);
                 painter.add(Shape::mesh(mesh));
+            }
+        }
+        DrawCmd::TexturedMesh { path, vertices, indices, opacity } => {
+            if let Some(tex) = tex_cache.get_or_load(ctx, path) {
+                let alpha = (opacity.clamp(0.0, 1.0) * 255.0) as u8;
+                let tint = Color32::from_rgba_unmultiplied(255, 255, 255, alpha);
+                let vcount = vertices.len() as u32;
+                let mut mesh = Mesh::with_texture(tex.id());
+                mesh.vertices.reserve(vertices.len());
+                for &(pos, uv) in vertices {
+                    mesh.vertices.push(egui::epaint::Vertex {
+                        pos: to_pos2(pos),
+                        uv: Pos2::new(uv.x, uv.y),
+                        color: tint,
+                    });
+                }
+                for &[i0, i1, i2] in indices {
+                    if i0 < vcount && i1 < vcount && i2 < vcount {
+                        mesh.add_triangle(i0, i1, i2);
+                    }
+                }
+                if !mesh.indices.is_empty() {
+                    painter.add(Shape::mesh(mesh));
+                }
             }
         }
         DrawCmd::SpeechBubble { anchor, text, tail_dir, font_size } => {

@@ -1,5 +1,6 @@
 use std::collections::HashMap;
 
+use crate::mesh2d::{deform_mesh_world, solve_rest_fk_local};
 use crate::model::{
     Attachment, Character, ColorRgba, Expression, HairStyle, MouthShape, OutfitKind, PlaceKind,
     Prop, PropKind, Scene, ShapeKind, SpriteLayer, Stroke2D, Vec2f,
@@ -106,6 +107,13 @@ pub enum DrawCmd {
         corners: [Vec2f; 4],
         opacity: f32,
     },
+    TexturedMesh {
+        path: String,
+        /// `(screen_pos, uv)` pairs in screen pixel coordinates and normalized `[0..1]` UVs.
+        vertices: Vec<(Vec2f, Vec2f)>,
+        indices: Vec<[u32; 3]>,
+        opacity: f32,
+    },
     SpeechBubble {
         anchor: Vec2f,
         text: String,
@@ -165,7 +173,22 @@ fn limb_radii(bone_id: u32, width: f32) -> (f32, f32) {
 /// Builds the complete, canonical list of backend-agnostic draw commands for a scene frame.
 /// Both the live `egui` viewport (`renderer.rs`) and headless MP4 exporter (`export.rs`)
 /// consume this EXACT output — guaranteeing 100% preview/export parity.
+#[allow(dead_code)]
 pub fn build_scene_draw_list(scene: &Scene, time_sec: f32, vp: &DrawViewport) -> Vec<DrawCmd> {
+    build_scene_draw_list_with_sizes(scene, time_sec, vp, |_| None)
+}
+
+/// Same as `build_scene_draw_list`, with a caller-supplied image dimension lookup so
+/// skinned `DrawCmd::TexturedMesh` vertices are emitted in exact pixel-accurate screen space.
+pub fn build_scene_draw_list_with_sizes<F>(
+    scene: &Scene,
+    time_sec: f32,
+    vp: &DrawViewport,
+    sprite_size_fn: F,
+) -> Vec<DrawCmd>
+where
+    F: Fn(&str) -> Option<(f32, f32)>,
+{
     let mut cmds = Vec::with_capacity(256);
 
     // 1. Place background & sky
@@ -218,11 +241,20 @@ pub fn build_scene_draw_list(scene: &Scene, time_sec: f32, vp: &DrawViewport) ->
         }
     }
 
-    // 6. Sorted visible custom PNG/JPG cutout sprites (world or bone-attached)
+    // 6. Sorted visible custom PNG/JPG cutout sprites (world or bone-attached, rigid or skinned mesh)
     let mut sprites_sorted: Vec<&SpriteLayer> = scene.sprites.iter().filter(|s| s.visible).collect();
     sprites_sorted.sort_by_key(|s| s.z_order);
+    let mut rest_fk_cache: HashMap<u32, HashMap<u32, WorldTransform>> = HashMap::new();
     for sprite in sprites_sorted {
-        emit_sprite_quad(&mut cmds, sprite, &char_worlds, vp);
+        emit_sprite_quad(
+            &mut cmds,
+            scene,
+            sprite,
+            &char_worlds,
+            &mut rest_fk_cache,
+            vp,
+            &sprite_size_fn,
+        );
     }
 
     // 7. Sorted freehand Grease Pencil strokes (world or bone-attached)
@@ -1524,22 +1556,54 @@ fn emit_speech_bubble(
     });
 }
 
-fn emit_sprite_quad(
+fn emit_sprite_quad<F>(
     cmds: &mut Vec<DrawCmd>,
+    scene: &Scene,
     sprite: &SpriteLayer,
     char_worlds: &HashMap<u32, HashMap<u32, WorldTransform>>,
+    rest_fk_cache: &mut HashMap<u32, HashMap<u32, WorldTransform>>,
     vp: &DrawViewport,
-) {
+    sprite_size_fn: &F,
+) where
+    F: Fn(&str) -> Option<(f32, f32)>,
+{
     let path = sprite.path.trim();
     if path.is_empty() {
         return;
     }
+
+    if let Some(ref mesh) = sprite.mesh {
+        let target_char_id = if mesh.bind_character_id != 0 {
+            Some(mesh.bind_character_id)
+        } else {
+            sprite.character_id
+        };
+        if let Some(cid) = target_char_id {
+            if let (Some(ch), Some(curr_world)) = (scene.character(cid), char_worlds.get(&cid)) {
+                let rest_fk = rest_fk_cache
+                    .entry(cid)
+                    .or_insert_with(|| solve_rest_fk_local(ch));
+                let sprite_size = sprite_size_fn(path).unwrap_or((128.0, 128.0));
+                let world_pts = deform_mesh_world(mesh, sprite, sprite_size, ch, curr_world, rest_fk);
+                let vertices: Vec<(Vec2f, Vec2f)> = world_pts
+                    .into_iter()
+                    .zip(mesh.vertices.iter())
+                    .map(|(wp, mv)| (vp.to_screen(wp), mv.uv))
+                    .collect();
+                cmds.push(DrawCmd::TexturedMesh {
+                    path: path.to_string(),
+                    vertices,
+                    indices: mesh.indices.clone(),
+                    opacity: sprite.opacity.clamp(0.0, 1.0),
+                });
+                return;
+            }
+        }
+    }
+
     // Sprite dimensions are resolved by the adapter via texture cache when drawing.
-    // We store the unscaled normalized basis quad in `SpriteQuad` only if size is known;
-    // since both adapters know the exact pixel size of `path`, we pass metadata via corners:
-    // Actually compute unit-scale oriented corners using world transform so both adapters
-    // simply multiply by `(img_w * 0.5 * scale, img_h * 0.5 * scale)`!
-    let _ = (char_worlds, vp);
+    // Pack sprite-space origin + X/Y unit axes (scaled by `sprite.scale`) in corners[0..3]:
+    // resolved identically by both adapters with real image dimensions.
     let (s, c) = sprite.rotation.sin_cos();
     let parent_wt = match (sprite.character_id, sprite.bone_id) {
         (Some(cid), Some(bid)) => char_worlds.get(&cid).and_then(|w| w.get(&bid)).copied(),
@@ -1556,9 +1620,6 @@ fn emit_sprite_quad(
         vp.to_screen(wp)
     };
 
-    // Pack sprite-space origin + X/Y unit axes (scaled by `sprite.scale`) in corners[0..3]:
-    // corners[0] = center, corners[1] = center + local +X unit * scale, corners[2] = center + local +Y unit * scale,
-    // corners[3] = (scale, flip_x_flag, 0) — resolved identically by both adapters with real image dims!
     let center = xform(0.0, 0.0);
     let axis_x = xform(sprite.scale, 0.0);
     let axis_y = xform(0.0, sprite.scale);
