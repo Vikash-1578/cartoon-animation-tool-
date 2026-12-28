@@ -338,10 +338,30 @@ impl CartoonApp {
 
         if let Some(ch) = self.scene.character(active_id) {
             ui.label(egui::RichText::new(format!("{} ({} bones)", ch.name, ch.bones.len())).weak());
+            ui.horizontal(|ui| {
+                ui.checkbox(&mut self.show_detail_bones, "All 206");
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.bone_filter)
+                        .desired_width(125.0)
+                        .hint_text("Filter bones..."),
+                );
+            });
+            let needle = self.bone_filter.trim().to_ascii_lowercase();
+            let filtering = !needle.is_empty();
             egui::ScrollArea::vertical().max_height(260.0).show(ui, |ui| {
                 for (bone_id, depth) in ch.hierarchy_order() {
+                    if !self.show_detail_bones && !filtering && crate::skeleton206::is_detail_bone(bone_id) {
+                        continue;
+                    }
                     if let Some(bone) = ch.bone(bone_id) {
-                        let indent = "  ".repeat(depth);
+                        if filtering && !bone.name.to_ascii_lowercase().contains(&needle) {
+                            continue;
+                        }
+                        let indent = if filtering {
+                            String::new()
+                        } else {
+                            "  ".repeat(depth.min(6))
+                        };
                         let selected = self.selected_bone == Some(bone_id);
                         let label = format!("{}{} {}", indent, if depth == 0 { "●" } else { "└" }, bone.name);
                         if ui.selectable_label(selected, label).clicked() {

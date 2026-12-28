@@ -830,7 +830,8 @@ pub fn blank_scene() -> Scene {
     }
 }
 
-/// Builds a preset cartoon character with full 23-bone rig (including 10 fingers).
+/// Builds a preset cartoon character with the full 206-bone adult human skeleton
+/// (23 primary animated bones IDs 1–23 + 183 anatomical detail bones IDs 24–206).
 #[allow(clippy::too_many_arguments)]
 pub fn build_character(
     id: u32,
@@ -1178,6 +1179,7 @@ pub fn build_character(
 
     bones.extend(build_hand_rig(12, 5, "L", 1.0, 0, skin, outline));
     bones.extend(build_hand_rig(18, 7, "R", -1.0, 4, skin, outline));
+    bones.extend(crate::skeleton206::build_anatomical_detail_bones());
 
     Character {
         id,

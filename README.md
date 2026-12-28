@@ -11,7 +11,7 @@ A fast, lightweight **general-purpose 2D cartoon creation & rigging studio** wri
   - Import ANY transparent PNG cutout sprite (head, torso, arm, prop, hand, animal part) and **attach it directly to any bone** with live Offset, Rotation, Scale, Opacity, Z-Order, and Flip X.
   - Toggle `Show Built-in Body Shapes` off or click **`New Blank`** to build 100% original cartoons from scratch!
 - **Custom Bone Armature Builder:** `+ Child Bone`, `+ Root Bone`, `Delete`, Rename, custom Length, Pin to Parent Socket, and editable Min/Max Joint Angle Limits.
-- **Full 23-Bone Starter Rig + Two-Bone IK:** Drag the green rings on hands/feet to bend arms & legs automatically (supports scale & flip X) + two-pass smooth joints.
+- **Full 206-Bone Human Skeleton Starter Rig + Two-Bone IK:** 23 primary animated bones (IDs 1–23, including 10 fingers) + 183 anatomical sub-bones (IDs 24–206: full spine, rib cage, skull/face/ossicles, pelvis, shoulder girdle, ulnae, carpals/metacarpals/phalanges, patellae/fibulae, tarsals/metatarsals/toes) with a `206` canvas toggle and bone search filter. Drag green rings on hands/feet to bend arms & legs automatically (supports scale & flip X) + two-pass smooth joints.
 - **Freehand Grease Pencil Drawing:** Draw directly on the canvas or onto a selected bone (moves with the bone during animation!), `Ctrl+Z` undo, Erase tool.
 - **Multi-Character, Places & Props:** Built-in presets, 6 places (incl. `Jungle Village`), 10 props (incl. `Hut`, `Chulha + Fire`, `Matka + Steam`), outfits, expressions, and speech bubbles.
 - **Animation Timeline:** Play/Pause/Stop/Loop, scrubber, diamond keyframes, Auto-Key, easing, and `Wave` / `Walk` / `Talk` / `Jump` presets.

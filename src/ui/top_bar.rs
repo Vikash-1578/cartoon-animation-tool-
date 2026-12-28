@@ -45,6 +45,8 @@ impl CartoonApp {
 
                 ui.separator();
                 ui.checkbox(&mut self.show_bones, "Bones");
+                ui.checkbox(&mut self.show_detail_bones, "206")
+                    .on_hover_text("Show all 206 anatomical skeleton bones on canvas");
                 ui.checkbox(&mut self.show_ik, "IK");
 
                 if ui.button("New Blank").clicked() {

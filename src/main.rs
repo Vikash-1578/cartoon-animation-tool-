@@ -9,6 +9,7 @@ mod model;
 mod project;
 mod renderer;
 mod rig;
+mod skeleton206;
 mod sprites;
 mod story;
 mod ui;

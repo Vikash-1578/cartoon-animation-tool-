@@ -6,6 +6,7 @@ use crate::draw_list::{build_scene_draw_list_with_sizes, resolve_sprite_corners,
 use crate::mesh2d::{deform_mesh_world, solve_rest_fk_local};
 use crate::model::{Character, ColorRgba, Scene, Vec2f};
 use crate::rig::{ik_effector_world, solve_fk, WorldTransform};
+use crate::skeleton206::is_detail_bone;
 use crate::sprites::load_rgba_image;
 
 fn to_color32(c: ColorRgba) -> Color32 {
@@ -114,6 +115,7 @@ pub fn draw_scene(
     tex_cache: &mut TextureCache,
     active_char_id: Option<u32>,
     show_bones: bool,
+    show_detail_bones: bool,
     show_ik: bool,
     selected_bone: Option<u32>,
     selected_sprite: Option<u32>,
@@ -219,7 +221,7 @@ pub fn draw_scene(
         if let Some(character) = scene.characters.iter().find(|c| c.id == active_id) {
             let world = solve_fk(character);
             if show_bones {
-                draw_bones(painter, character, &world, view, selected_bone);
+                draw_bones(painter, character, &world, view, selected_bone, show_detail_bones);
             }
             if show_ik {
                 draw_ik_handles(painter, character, &world, view, active_ik, hovered_ik);
@@ -432,16 +434,30 @@ pub fn hit_test_ik_handle(character: &Character, view: &ViewTransform, screen_po
     best.map(|(i, _)| i)
 }
 
-/// Hit-tests visible bone segments.
-pub fn hit_test_bone(character: &Character, view: &ViewTransform, screen_pos: Pos2) -> Option<u32> {
+/// Hit-tests visible bone segments (skips hidden detail bones when `show_detail_bones` is false).
+pub fn hit_test_bone(
+    character: &Character,
+    view: &ViewTransform,
+    screen_pos: Pos2,
+    show_detail_bones: bool,
+) -> Option<u32> {
     let world = solve_fk(character);
     let mut best: Option<(u32, f32)> = None;
     for bone in &character.bones {
+        if !show_detail_bones && is_detail_bone(bone.id) {
+            continue;
+        }
         let Some(wt) = world.get(&bone.id) else { continue; };
         let a = view.world_to_screen(wt.transform_point(Vec2f::ZERO));
         let b = view.world_to_screen(wt.tip(bone.length.max(10.0)));
         let dist = dist_point_to_segment(screen_pos, a, b);
-        let threshold = if bone.length < 22.0 { 9.0 } else { 13.0 };
+        let threshold = if is_detail_bone(bone.id) {
+            6.5
+        } else if bone.length < 22.0 {
+            9.0
+        } else {
+            13.0
+        };
         if dist <= threshold && best.map_or(true, |(_, bd)| dist < bd) {
             best = Some((bone.id, dist));
         }
@@ -465,9 +481,43 @@ fn draw_bones(
     world: &HashMap<u32, WorldTransform>,
     view: &ViewTransform,
     selected_bone: Option<u32>,
+    show_detail_bones: bool,
 ) {
     let eff_zoom = view.zoom * character.scale;
+    // Draw anatomical detail sub-bones first (under primary bones) when toggled on.
+    if show_detail_bones {
+        for bone in &character.bones {
+            if !is_detail_bone(bone.id) {
+                continue;
+            }
+            let Some(wt) = world.get(&bone.id) else { continue; };
+            let is_selected = selected_bone == Some(bone.id);
+            let fill = if is_selected {
+                Color32::from_rgba_unmultiplied(255, 196, 48, 220)
+            } else {
+                Color32::from_rgba_unmultiplied(120, 225, 255, 85)
+            };
+            let stroke_color = if is_selected {
+                Color32::from_rgb(180, 72, 16)
+            } else {
+                Color32::from_rgba_unmultiplied(36, 128, 168, 130)
+            };
+            let len = bone.length.max(3.0);
+            let half_w = (len * 0.14).clamp(1.0, 3.8);
+            let stroke = Stroke::new(if is_selected { 1.8_f32 } else { 0.8_f32 }, stroke_color);
+            let p0 = view.world_to_screen(wt.transform_point(Vec2f::ZERO));
+            let p1 = view.world_to_screen(wt.transform_point(Vec2f::new(len * 0.25, -half_w)));
+            let p2 = view.world_to_screen(wt.transform_point(Vec2f::new(len, 0.0)));
+            let p3 = view.world_to_screen(wt.transform_point(Vec2f::new(len * 0.25, half_w)));
+            painter.add(Shape::convex_polygon(vec![p0, p1, p2, p3], fill, stroke));
+            painter.circle_filled(p0, (1.6 * eff_zoom).clamp(1.0, 2.8), stroke_color);
+        }
+    }
+
     for bone in &character.bones {
+        if is_detail_bone(bone.id) {
+            continue;
+        }
         let Some(wt) = world.get(&bone.id) else { continue; };
         let is_selected = selected_bone == Some(bone.id);
         let fill = if is_selected {

@@ -76,6 +76,7 @@ impl CartoonApp {
                     &mut self.tex_cache,
                     Some(self.active_char_id),
                     self.show_bones,
+                    self.show_detail_bones,
                     self.show_ik,
                     self.selected_bone,
                     self.selected_sprite,
@@ -282,7 +283,7 @@ impl CartoonApp {
                         self.active_bone_drag = None;
                         self.playing = false;
                     } else if self.show_bones {
-                        if let Some(bid) = hit_test_bone(ch, view, pointer) {
+                        if let Some(bid) = hit_test_bone(ch, view, pointer, self.show_detail_bones) {
                             if let Some(b) = ch.bone(bid) {
                                 self.pending_drag = Some(PendingDrag::Bone {
                                     char_id: active_id,
@@ -298,7 +299,7 @@ impl CartoonApp {
                         }
                     }
                 } else if self.show_bones {
-                    if let Some(bid) = hit_test_bone(ch, view, pointer) {
+                    if let Some(bid) = hit_test_bone(ch, view, pointer, self.show_detail_bones) {
                         if let Some(b) = ch.bone(bid) {
                             self.pending_drag = Some(PendingDrag::Bone {
                                 char_id: active_id,
@@ -322,12 +323,12 @@ impl CartoonApp {
                     if let Some(ik_idx) = hit_test_ik_handle(ch, view, pointer) {
                         self.selected_bone = ch.ik_chains.get(ik_idx).map(|c| c.lower_id);
                     } else if self.show_bones {
-                        if let Some(bid) = hit_test_bone(ch, view, pointer) {
+                        if let Some(bid) = hit_test_bone(ch, view, pointer, self.show_detail_bones) {
                             self.selected_bone = Some(bid);
                         }
                     }
                 } else if self.show_bones {
-                    if let Some(bid) = hit_test_bone(ch, view, pointer) {
+                    if let Some(bid) = hit_test_bone(ch, view, pointer, self.show_detail_bones) {
                         self.selected_bone = Some(bid);
                     }
                 }
