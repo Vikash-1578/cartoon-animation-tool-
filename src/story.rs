@@ -31,6 +31,9 @@ pub struct StoryShot {
     pub fade_in: f32,
     #[serde(default)]
     pub fade_out: f32,
+    /// Optional subtitle text displayed during this shot when `subtitle_font_path` is set.
+    #[serde(default)]
+    pub subtitle: Option<String>,
 }
 
 /// Complete multi-shot cartoon story project (lightweight JSON, zero heavy assets).
@@ -38,6 +41,10 @@ pub struct StoryShot {
 pub struct StoryFile {
     pub version: u32,
     pub title: String,
+    /// Optional path to a `.ttf` / `.otf` / `.ttc` font file for FFmpeg subtitle rendering.
+    /// If `None` or missing on disk, subtitles are skipped cleanly (cross-platform safe).
+    #[serde(default)]
+    pub subtitle_font_path: Option<String>,
     pub shots: Vec<StoryShot>,
 }
 
@@ -45,6 +52,53 @@ impl StoryFile {
     pub fn total_duration(&self) -> f32 {
         self.shots.iter().map(|s| s.duration.max(0.2)).sum()
     }
+}
+
+/// Escapes a string safely for FFmpeg `drawtext` filter option values.
+pub fn escape_drawtext(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            ':' => out.push_str("\\:"),
+            '\'' => out.push_str("\\'"),
+            '%' => out.push_str("\\%"),
+            '\r' | '\n' => out.push(' '),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Builds FFmpeg `drawtext` filters for each shot that has a subtitle when a valid font file is provided.
+/// Returns an empty `Vec` if no font path is configured or the font file does not exist.
+pub fn build_subtitle_filters(story: &StoryFile, height: u32) -> Vec<String> {
+    let Some(font_raw) = story.subtitle_font_path.as_deref() else {
+        return Vec::new();
+    };
+    let font_trimmed = font_raw.trim();
+    if font_trimmed.is_empty() || !Path::new(font_trimmed).exists() {
+        return Vec::new();
+    }
+
+    let font_escaped = escape_drawtext(&font_trimmed.replace('\\', "/"));
+    let font_size = (height / 24).max(18);
+    let mut filters = Vec::new();
+    let mut t_start = 0.0_f32;
+
+    for shot in &story.shots {
+        let dur = shot.duration.max(0.2);
+        let t_end = t_start + dur;
+        if let Some(sub) = shot.subtitle.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+            let text_escaped = escape_drawtext(sub);
+            filters.push(format!(
+                "drawtext=fontfile='{font_escaped}':text='{text_escaped}':fontcolor=white:fontsize={font_size}:borderw=3:bordercolor=black@0.75:box=1:boxcolor=black@0.38:boxborderw=10:x=(w-text_w)/2:y=h-th-24:enable='between(t,{t_start:.3},{t_end:.3})'"
+            ));
+        }
+        t_start = t_end;
+    }
+
+    filters
 }
 
 fn lerp(a: f32, b: f32, t: f32) -> f32 {
@@ -74,20 +128,8 @@ pub fn export_story_mp4(
     let h = config.height.max(160) & !1;
     let fps = config.fps.clamp(1, 60);
 
-    // Subtle Hindi/English subtitle overlay via system Devanagari font if available!
-    let mut vf_parts: Vec<String> = Vec::new();
-    if Path::new(r"C:\Windows\Fonts\mangal.ttf").exists() {
-        let escaped_title = story.title.replace('\'', "");
-        let subtitle = if story.title.to_lowercase().contains("jungle dhaba") {
-            "आइए आइए! जंगल ढाबा का गरम खाना!"
-        } else {
-            escaped_title.as_str()
-        };
-        vf_parts.push(format!(
-            "drawtext=fontfile='C\\:/Windows/Fonts/mangal.ttf':text='{subtitle}':fontcolor=white:fontsize={}:borderw=3:bordercolor=black@0.75:box=1:boxcolor=black@0.38:boxborderw=10:x=(w-text_w)/2:y=h-th-24",
-            (h / 24).max(18)
-        ));
-    }
+    // Cross-platform optional subtitle overlays (skipped cleanly when no font path is configured).
+    let vf_parts = build_subtitle_filters(story, h);
 
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
@@ -345,6 +387,7 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
         },
         fade_in: 0.35,
         fade_out: 0.25,
+        subtitle: Some("आइए आइए! जंगल ढाबा का गरम खाना!".into()),
     };
 
     // Shot 2: Reaction close-up on Ramesh & Sita smiling happily
@@ -377,11 +420,13 @@ pub fn demo_jungle_dhaba_story() -> StoryFile {
         },
         fade_in: 0.25,
         fade_out: 0.35,
+        subtitle: Some("स्वाद ऐसा कि याद रहे!".into()),
     };
 
     StoryFile {
         version: 1,
         title: "Jungle Dhaba".into(),
+        subtitle_font_path: None,
         shots: vec![shot1, shot2],
     }
 }
@@ -395,9 +440,42 @@ mod tests {
         let story = demo_jungle_dhaba_story();
         assert_eq!(story.shots.len(), 2);
         assert!(story.total_duration() >= 4.0);
+        assert!(story.shots[0].subtitle.is_some());
+        assert!(story.shots[1].subtitle.is_some());
         let json = serde_json::to_string(&story).expect("serialize story");
         let back: StoryFile = serde_json::from_str(&json).expect("deserialize story");
         assert_eq!(back.title, "Jungle Dhaba");
         assert_eq!(back.shots[0].scene.characters.len(), 3);
+        assert_eq!(back.shots[0].subtitle, story.shots[0].subtitle);
+        assert_eq!(back.subtitle_font_path, None);
+    }
+
+    #[test]
+    fn subtitle_filters_skip_when_font_missing_and_escape_special_chars() {
+        let mut story = demo_jungle_dhaba_story();
+        // No font path -> skipped cleanly cross-platform
+        story.subtitle_font_path = None;
+        assert!(build_subtitle_filters(&story, 720).is_empty());
+
+        // Non-existent font path -> skipped cleanly
+        story.subtitle_font_path = Some("/nonexistent/font_12345.ttf".into());
+        assert!(build_subtitle_filters(&story, 720).is_empty());
+
+        // Escaping test for drawtext special characters
+        let escaped = escape_drawtext("It's 100%: C:\\dir\nline2");
+        assert_eq!(escaped, "It\\'s 100\\%\\: C\\:\\\\dir line2");
+
+        // Valid existing file path -> generates per-shot enabled filters
+        let tmp_font = std::env::temp_dir().join("cm_fake_font_test.ttf");
+        std::fs::write(&tmp_font, b"stub").unwrap();
+        story.subtitle_font_path = Some(tmp_font.to_string_lossy().into_owned());
+        story.shots[0].subtitle = Some("Hello: 50%".into());
+        let filters = build_subtitle_filters(&story, 720);
+        let _ = std::fs::remove_file(&tmp_font);
+
+        assert_eq!(filters.len(), 2);
+        assert!(filters[0].contains("Hello\\: 50\\%"));
+        assert!(filters[0].contains("enable='between(t,0.000,2.800)'"));
+        assert!(filters[1].contains("enable='between(t,2.800,5.000)'"));
     }
 }

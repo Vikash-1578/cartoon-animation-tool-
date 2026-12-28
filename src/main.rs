@@ -21,6 +21,17 @@ use model::{demo_scene, preset_meera, Vec2f};
 use project::{load_project, save_project, ProjectFile};
 use story::{demo_jungle_dhaba_story, export_story_mp4, StoryFile};
 
+fn resolve_render_clip(project: &ProjectFile) -> anim::AnimationClip {
+    if !project.clip.keyframes.is_empty() || !project.clip.mouth_events.is_empty() {
+        return project.clip.clone();
+    }
+    if let Some(first) = project.scene.characters.first() {
+        demo_talk_clip(first)
+    } else {
+        anim::AnimationClip::new("Empty Scene", project.clip.duration.max(1.0))
+    }
+}
+
 fn main() -> eframe::Result<()> {
     let args: Vec<String> = std::env::args().collect();
 
@@ -145,11 +156,7 @@ fn main() -> eframe::Result<()> {
             }
         };
 
-        let clip = if project.clip.keyframes.is_empty() {
-            demo_talk_clip(&project.scene.characters[0])
-        } else {
-            project.clip
-        };
+        let clip = resolve_render_clip(&project);
 
         println!("Rendering {} -> {} ({}x{} @ {}fps)...", project_file, out_path.display(), width, height, fps);
         match export_mp4(&project.scene, &clip, &out_path, &ExportConfig { width, height, fps }) {
@@ -181,4 +188,37 @@ fn main() -> eframe::Result<()> {
 
 fn arg_value(args: &[String], flag: &str) -> Option<String> {
     args.windows(2).find(|w| w[0] == flag).map(|w| w[1].clone())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::model::blank_scene;
+
+    #[test]
+    fn resolve_render_clip_handles_empty_characters_without_panicking() {
+        let mut scene = blank_scene();
+        scene.characters.clear();
+        let project = ProjectFile::new(scene, anim::AnimationClip::new("Blank", 2.5));
+
+        let clip = resolve_render_clip(&project);
+        assert!(clip.keyframes.is_empty());
+        assert!((clip.duration - 2.5).abs() < 1e-4);
+    }
+
+    #[test]
+    fn resolve_render_clip_preserves_existing_keyframes_and_empty_scene() {
+        let mut scene = blank_scene();
+        scene.characters.clear();
+        let mut orig = anim::AnimationClip::new("Custom", 3.0);
+        orig.mouth_events.push(anim::MouthEvent {
+            time: 0.5,
+            shape: model::MouthShape::Open,
+        });
+        let project = ProjectFile::new(scene, orig);
+
+        let clip = resolve_render_clip(&project);
+        assert_eq!(clip.name, "Custom");
+        assert_eq!(clip.mouth_events.len(), 1);
+    }
 }

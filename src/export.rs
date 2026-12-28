@@ -1,3 +1,4 @@
+use std::collections::BTreeMap;
 use std::io::Write;
 use std::path::Path;
 use std::process::{Command, Stdio};
@@ -1642,17 +1643,54 @@ fn draw_export_head(
     }
 }
 
-/// Renders the entire animation clip straight to an `.mp4` video via `ffmpeg` (H.264 `yuv420p`).
+/// Evaluates per-character animation clips onto all matching characters in `scene` at time `t`.
+pub fn apply_character_clips(
+    scene: &mut Scene,
+    character_clips: &BTreeMap<u32, AnimationClip>,
+    time: f32,
+) {
+    for ch in &mut scene.characters {
+        if let Some(clip) = character_clips.get(&ch.id) {
+            clip.sample_into(time, ch);
+        }
+    }
+}
+
+/// Renders a single-clip animation straight to `.mp4` (backwards-compatible wrapper around `export_mp4_multi`).
 pub fn export_mp4(
     scene: &Scene,
     clip: &AnimationClip,
     output_path: &Path,
     config: &ExportConfig,
 ) -> Result<usize, String> {
+    let mut clips = BTreeMap::new();
+    if let Some(first) = scene.characters.first() {
+        clips.insert(first.id, clip.clone());
+    }
+    export_mp4_multi(
+        scene,
+        &clips,
+        clip.duration,
+        clip.audio_path.as_deref(),
+        output_path,
+        config,
+    )
+}
+
+/// Renders a scene with independent per-character animation clips (keyed by `character_id`)
+/// straight to an `.mp4` video via `ffmpeg` (H.264 `yuv420p`).
+pub fn export_mp4_multi(
+    scene: &Scene,
+    character_clips: &BTreeMap<u32, AnimationClip>,
+    duration: f32,
+    audio_path: Option<&str>,
+    output_path: &Path,
+    config: &ExportConfig,
+) -> Result<usize, String> {
     let w = config.width.max(160) & !1;
     let h = config.height.max(160) & !1;
     let fps = config.fps.clamp(1, 60);
-    let total_frames = ((clip.duration.max(0.2) * fps as f32).ceil() as usize).max(1);
+    let total_frames = ((duration.max(0.2) * fps as f32).ceil() as usize).max(1);
 
     let mut cmd = Command::new("ffmpeg");
     cmd.args([
@@ -1671,14 +1709,12 @@ pub fn export_mp4(
         "-",
     ]);
 
-    let has_audio = clip
-        .audio_path
-        .as_deref()
+    let has_audio = audio_path
         .map(|p| !p.trim().is_empty() && Path::new(p.trim()).exists())
         .unwrap_or(false);
 
     if has_audio {
-        if let Some(audio) = clip.audio_path.as_deref() {
+        if let Some(audio) = audio_path {
             cmd.args(["-i", audio.trim(), "-c:a", "aac", "-shortest"]);
         }
     }
@@ -1713,9 +1749,7 @@ pub fn export_mp4(
     let mut frame_scene = scene.clone();
     for frame_idx in 0..total_frames {
         let t = frame_idx as f32 / fps as f32;
-        if let Some(ch) = frame_scene.characters.first_mut() {
-            clip.sample_into(t, ch);
-        }
+        apply_character_clips(&mut frame_scene, character_clips, t);
         let rgba = render_frame_rgba_cached(&frame_scene, w, h, t, &mut cache);
         stdin
             .write_all(&rgba)
@@ -1738,18 +1772,66 @@ pub fn export_mp4(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::model::demo_scene;
+    use crate::anim::{Easing, Keyframe};
+    use crate::model::{demo_scene, preset_meera};
 
     #[test]
     fn headless_renderer_produces_non_blank_frame() {
         let scene = demo_scene();
         let buf = render_frame_rgba(&scene, 320, 180);
         assert_eq!(buf.len(), 320 * 180 * 4);
-        // Ensure multiple distinct colors exist (sky + ground + character).
         let unique_samples: std::collections::HashSet<(u8, u8, u8)> = buf
             .chunks_exact(4 * 37)
             .map(|c| (c[0], c[1], c[2]))
             .collect();
         assert!(unique_samples.len() > 8, "Rendered frame looks too flat/blank");
+    }
+
+    #[test]
+    fn multi_character_clips_animate_independently() {
+        let mut scene = demo_scene();
+        let meera = preset_meera(2, Vec2f::new(140.0, 45.0));
+        scene.characters.push(meera);
+
+        // Clip 1 bends character 1's elbow R to -1.2 at t=1.0
+        let mut clip1 = AnimationClip::new("Char1", 1.0);
+        let mut c1_a = scene.characters[0].clone();
+        c1_a.reset_pose();
+        let mut c1_b = c1_a.clone();
+        c1_b.bone_mut(7).unwrap().set_rotation_clamped(-1.2);
+        clip1.upsert_keyframe(Keyframe::capture(&c1_a, 0.0, Easing::Linear));
+        clip1.upsert_keyframe(Keyframe::capture(&c1_b, 1.0, Easing::Linear));
+
+        // Clip 2 bends character 2's elbow L to +1.4 and switches mouth to Round at t=1.0
+        let mut clip2 = AnimationClip::new("Char2", 1.0);
+        let mut c2_a = scene.characters[1].clone();
+        c2_a.reset_pose();
+        let mut c2_b = c2_a.clone();
+        c2_b.bone_mut(5).unwrap().set_rotation_clamped(1.4);
+        c2_b.mouth_shape = MouthShape::Round;
+        clip2.upsert_keyframe(Keyframe::capture(&c2_a, 0.0, Easing::Linear));
+        clip2.upsert_keyframe(Keyframe::capture(&c2_b, 1.0, Easing::Linear));
+
+        let mut clips = BTreeMap::new();
+        clips.insert(1, clip1);
+        clips.insert(2, clip2);
+
+        apply_character_clips(&mut scene, &clips, 1.0);
+
+        assert!((scene.characters[0].bone(7).unwrap().local.rotation - (-1.2)).abs() < 1e-4);
+        assert!((scene.characters[1].bone(5).unwrap().local.rotation - 1.4).abs() < 1e-4);
+        assert_eq!(scene.characters[1].mouth_shape, MouthShape::Round);
+        // Character 1's elbow L must remain untouched by character 2's clip
+        assert!((scene.characters[0].bone(5).unwrap().local.rotation - 0.15).abs() < 1e-4);
+    }
+
+    #[test]
+    fn empty_character_scene_renders_and_applies_clips_safely() {
+        let mut scene = crate::model::blank_scene();
+        scene.characters.clear();
+        let clips = BTreeMap::new();
+        apply_character_clips(&mut scene, &clips, 0.5);
+        let buf = render_frame_rgba(&scene, 160, 90);
+        assert_eq!(buf.len(), 160 * 90 * 4);
     }
 }
