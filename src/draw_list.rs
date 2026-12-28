@@ -100,7 +100,9 @@ impl DrawViewport {
     }
 }
 
-/// Computes world-space bounding box `(min_x, min_y, max_x, max_y)` enclosing all characters.
+/// Computes world-space bounding box `(min_x, min_y, max_x, max_y)` enclosing all characters'
+/// actual solved poses (including outstretched hands, head, shoes, and visible speech bubbles)
+/// so portrait/shorts framing never clips important body parts unexpectedly.
 fn characters_world_bounds(scene: &Scene) -> Option<(f32, f32, f32, f32)> {
     if scene.characters.is_empty() {
         return None;
@@ -111,10 +113,25 @@ fn characters_world_bounds(scene: &Scene) -> Option<(f32, f32, f32, f32)> {
     let mut max_y = f32::MIN;
     for ch in &scene.characters {
         let s = ch.scale.max(0.2);
-        min_x = min_x.min(ch.root_position.x - 95.0 * s);
-        max_x = max_x.max(ch.root_position.x + 95.0 * s);
-        min_y = min_y.min(ch.root_position.y - 230.0 * s);
-        max_y = max_y.max(ch.root_position.y + 150.0 * s);
+        // Include conservative base torso/feet/bubble bounds
+        min_x = min_x.min(ch.root_position.x - 110.0 * s);
+        max_x = max_x.max(ch.root_position.x + 110.0 * s);
+        min_y = min_y.min(ch.root_position.y - 245.0 * s);
+        max_y = max_y.max(ch.root_position.y + 155.0 * s);
+
+        // Expand using actual FK joint/tip positions so raised/waving hands never clip!
+        let world = solve_fk(ch);
+        for bone in &ch.bones {
+            if let Some(wt) = world.get(&bone.id) {
+                let a = wt.transform_point(Vec2f::ZERO);
+                let b = wt.tip(bone.length.max(0.0));
+                let pad = 18.0 * s;
+                min_x = min_x.min(a.x - pad).min(b.x - pad);
+                max_x = max_x.max(a.x + pad).max(b.x + pad);
+                min_y = min_y.min(a.y - pad).min(b.y - pad);
+                max_y = max_y.max(a.y + pad).max(b.y + pad);
+            }
+        }
     }
     Some((min_x, min_y, max_x, max_y))
 }

@@ -80,9 +80,11 @@ impl ProjectFile {
         }
     }
 
-    /// Ensures loaded data satisfies runtime invariants (joint limits, pinned neck, sorted keyframes).
+    /// Ensures loaded data satisfies runtime invariants (valid unique bones, acyclic hierarchy,
+    /// finite transforms, joint limits, pinned neck, sorted keyframes).
     pub fn sanitize(&mut self) {
         for ch in &mut self.scene.characters {
+            sanitize_character_rig(ch);
             ch.enforce_all_constraints();
         }
         sanitize_clip(&mut self.clip);
@@ -111,6 +113,73 @@ impl ProjectFile {
     }
 }
 
+/// Repairs malformed skeleton data on project load so invalid external JSON cannot crash
+/// traversal, duplicate bone IDs, leave dangling parents, or propagate NaN/infinity.
+fn sanitize_character_rig(ch: &mut crate::model::Character) {
+    if !ch.root_position.x.is_finite() || !ch.root_position.y.is_finite() {
+        ch.root_position = crate::model::Vec2f::ZERO;
+    }
+    if !ch.rest_root_position.x.is_finite() || !ch.rest_root_position.y.is_finite() {
+        ch.rest_root_position = ch.root_position;
+    }
+    let mut seen = std::collections::HashSet::new();
+    ch.bones.retain(|b| seen.insert(b.id));
+    for b in &mut ch.bones {
+        if !b.length.is_finite() || b.length <= 0.0 {
+            b.length = 20.0;
+        }
+        if !b.local.position.x.is_finite() || !b.local.position.y.is_finite() {
+            b.local.position = crate::model::Vec2f::ZERO;
+        }
+        if !b.rest_position.x.is_finite() || !b.rest_position.y.is_finite() {
+            b.rest_position = b.local.position;
+        }
+        if !b.local.rotation.is_finite() {
+            b.local.rotation = 0.0;
+        }
+        if !b.rest_rotation.is_finite() {
+            b.rest_rotation = b.local.rotation;
+        }
+        if !b.min_rotation.is_finite() {
+            b.min_rotation = -std::f32::consts::PI;
+        }
+        if !b.max_rotation.is_finite() {
+            b.max_rotation = std::f32::consts::PI;
+        }
+        if b.min_rotation > b.max_rotation {
+            std::mem::swap(&mut b.min_rotation, &mut b.max_rotation);
+        }
+    }
+    let valid_ids: std::collections::HashSet<u32> = ch.bones.iter().map(|b| b.id).collect();
+    for b in &mut ch.bones {
+        if let Some(pid) = b.parent {
+            if pid == b.id || !valid_ids.contains(&pid) {
+                b.parent = None;
+            }
+        }
+    }
+    // Break any remaining circular parenting chains deterministically
+    let parent_map: std::collections::HashMap<u32, Option<u32>> =
+        ch.bones.iter().map(|b| (b.id, b.parent)).collect();
+    let mut to_unparent = Vec::new();
+    for b in &ch.bones {
+        let mut visited = std::collections::HashSet::new();
+        let mut cur = Some(b.id);
+        while let Some(cid) = cur {
+            if !visited.insert(cid) {
+                to_unparent.push(b.id);
+                break;
+            }
+            cur = parent_map.get(&cid).copied().flatten();
+        }
+    }
+    for bid in to_unparent {
+        if let Some(b) = ch.bone_mut(bid) {
+            b.parent = None;
+        }
+    }
+}
+
 fn sanitize_clip(clip: &mut AnimationClip) {
     if !clip.duration.is_finite() || clip.duration < 0.5 {
         clip.duration = 0.5;
@@ -135,9 +204,12 @@ pub fn backup_path_for(path: &Path) -> PathBuf {
     PathBuf::from(os)
 }
 
-/// Returns the autosave recovery path (`<file>.autosave.json`) next to a project file.
-#[allow(dead_code)]
+/// Returns the autosave recovery path (`<file>.autosave.json`) unique to `path`.
 pub fn autosave_path_for(path: &Path) -> PathBuf {
+    let trimmed = path.to_string_lossy();
+    if trimmed.trim().is_empty() {
+        return std::env::temp_dir().join("cartoon_studio_untitled.autosave.json");
+    }
     let mut os = path.as_os_str().to_os_string();
     os.push(".autosave.json");
     PathBuf::from(os)
@@ -600,6 +672,27 @@ mod tests {
         let asv = save_autosave_atomic(&path, &ProjectFile::new(s3, AnimationClip::new("C3", 2.0)))
             .unwrap();
         assert_eq!(load_project(&asv).unwrap().scene.name, "Autosaved");
+
+        // Spaces + Unicode filename round-trip
+        let uni_path = dir.join("मेरा कार्टून प्रोजेक्ट v1.cartoon.json");
+        save_project(&uni_path, &p2).unwrap();
+        assert_eq!(load_project(&uni_path).unwrap().scene.name, "Updated");
+
+        // Malformed skeleton (duplicate ID, missing parent, cycle, NaN) is safely repaired on load!
+        let mut bad_scene = demo_scene();
+        let dup = bad_scene.characters[0].bones[2].clone();
+        bad_scene.characters[0].bones.push(dup);
+        bad_scene.characters[0].bones[0].parent = Some(2); // cycle with torso
+        bad_scene.characters[0].bones[3].parent = Some(99999); // dangling parent
+        bad_scene.characters[0].bones[3].length = -10.0;
+        let bad_proj = ProjectFile::new(bad_scene, AnimationClip::new("Bad", 1.0));
+        let json = serde_json::to_string(&bad_proj).unwrap();
+        let loaded = ProjectFile::from_json(&json).unwrap();
+        assert!(
+            loaded.scene.characters[0].validate_rig().is_empty(),
+            "Loaded project must be repaired: {:?}",
+            loaded.scene.characters[0].validate_rig()
+        );
 
         let _ = fs::remove_dir_all(&dir);
     }
