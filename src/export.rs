@@ -1101,6 +1101,11 @@ pub(crate) fn render_frame_into_vp(
             DrawCmd::Line { a, b, width, color } => {
                 canvas.fill_capsule(a.x, a.y, b.x, b.y, (width * 0.5).max(0.5), *color);
             }
+            DrawCmd::Ink { tris, color } => {
+                crate::ink::coverage(tris, canvas.width, canvas.height, |x, y, c| {
+                    canvas.blend_px(x, y, *color, c)
+                })
+            }
             DrawCmd::Polyline {
                 points,
                 width,

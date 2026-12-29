@@ -24,6 +24,41 @@ impl CartoonApp {
                     ui.separator();
                     ui.color_edit_button_srgba_unmultiplied(&mut self.brush_color);
                     ui.add(egui::Slider::new(&mut self.brush_size, 1.5..=28.0).text("Size"));
+                    ui.menu_button("Ink", |ui| {
+                        use crate::ink::{Cap, Join, Path};
+                        let s = &mut self.ink;
+                        ui.horizontal(|ui| {
+                            for v in [Path::Line, Path::Smooth, Path::Quadratic, Path::Cubic] {
+                                ui.selectable_value(&mut s.path, v, format!("{v:?}"));
+                            }
+                        });
+                        if s.path == Path::Smooth {
+                            ui.add(egui::Slider::new(&mut s.smoothing, 0.0..=1.).text("Smoothing"));
+                        }
+                        ui.checkbox(&mut s.closed, "Closed path");
+                        if !s.closed {
+                            ui.horizontal(|ui| {
+                                ui.label("Caps");
+                                for v in [Cap::Round, Cap::Butt, Cap::Square] {
+                                    ui.selectable_value(&mut s.cap, v, format!("{v:?}"));
+                                }
+                            });
+                            ui.add(egui::Slider::new(&mut s.start, 0.0..=2.).text("Start width ×"));
+                            ui.add(egui::Slider::new(&mut s.end, 0.0..=2.).text("End width ×"));
+                        }
+                        ui.horizontal(|ui| {
+                            ui.label("Joins");
+                            for v in [Join::Round, Join::Bevel, Join::Miter] {
+                                ui.selectable_value(&mut s.join, v, format!("{v:?}"));
+                            }
+                        });
+                        if s.join == Join::Miter {
+                            ui.add(egui::Slider::new(&mut s.limit, 1.0..=16.).text("Miter limit"));
+                        }
+                        if ui.button("Reset ink").clicked() {
+                            *s = Default::default();
+                        }
+                    });
                     ui.checkbox(&mut self.draw_on_selected_bone, "Attach to Bone");
                 }
 

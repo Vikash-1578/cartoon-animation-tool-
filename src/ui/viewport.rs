@@ -129,6 +129,7 @@ impl CartoonApp {
 
                 let id = self.scene.next_stroke_id();
                 self.scene.strokes.push(Stroke2D {
+                    ink: Some(self.ink),
                     id,
                     bone_id: bid,
                     character_id: cid,
@@ -202,10 +203,27 @@ impl CartoonApp {
                     (Some(cid), Some(bid)) => worlds.get(&cid).and_then(|w| w.get(&bid)),
                     _ => None,
                 };
-                let hit = st.points.iter().any(|&p| {
-                    let wp = bwt.map(|wt| wt.transform_point(p)).unwrap_or(p);
-                    view.world_to_screen(wp).distance(pointer_s) <= radius
-                });
+                let hit = if let Some(ink) = st.ink {
+                    let pts: Vec<_> = st
+                        .points
+                        .iter()
+                        .map(|&p| {
+                            let q = view
+                                .world_to_screen(bwt.map(|wt| wt.transform_point(p)).unwrap_or(p));
+                            crate::model::Vec2f::new(q.x, q.y)
+                        })
+                        .collect();
+                    crate::ink::hit(
+                        &ink.mesh(&pts, st.thickness * view.zoom),
+                        pointer_s.to_vec2(),
+                        radius,
+                    )
+                } else {
+                    st.points.iter().any(|&p| {
+                        let wp = bwt.map(|wt| wt.transform_point(p)).unwrap_or(p);
+                        view.world_to_screen(wp).distance(pointer_s) <= radius
+                    })
+                };
                 if hit {
                     removed.push((idx, st));
                 } else {

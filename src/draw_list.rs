@@ -194,6 +194,10 @@ pub enum DrawCmd {
         width: f32,
         color: ColorRgba,
     },
+    Ink {
+        tris: Vec<crate::ink::Tri>,
+        color: ColorRgba,
+    },
     Polyline {
         points: Vec<Vec2f>,
         width: f32,
@@ -2454,7 +2458,7 @@ fn emit_stroke(
     char_worlds: &HashMap<u32, HashMap<u32, WorldTransform>>,
     vp: &DrawViewport,
 ) {
-    if stroke.points.len() < 2 {
+    if stroke.points.len() < 2 && stroke.ink.is_none() {
         return;
     }
     let bone_wt = match (stroke.character_id, stroke.bone_id) {
@@ -2469,6 +2473,13 @@ fn emit_stroke(
             vp.to_screen(wp)
         })
         .collect();
+    if let Some(ink) = stroke.ink {
+        cmds.push(DrawCmd::Ink {
+            tris: ink.mesh(&points, stroke.thickness * vp.zoom),
+            color: stroke.color,
+        });
+        return;
+    }
     cmds.push(DrawCmd::Polyline {
         points,
         width: (stroke.thickness * vp.zoom).max(1.0),

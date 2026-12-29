@@ -7,6 +7,7 @@ mod export;
 mod export_verify;
 mod fixtures;
 mod history;
+mod ink;
 mod lipsync;
 mod mesh2d;
 mod model;

@@ -120,6 +120,7 @@ pub struct CartoonApp {
 
     // Grease Pencil settings
     pub(super) brush_color: [u8; 4],
+    pub(super) ink: crate::ink::Ink,
     pub(super) brush_size: f32,
     pub(super) draw_on_selected_bone: bool,
 
@@ -217,6 +218,7 @@ impl Default for CartoonApp {
             pan: Vec2::ZERO,
             zoom: 1.0,
             brush_color: [42, 34, 48, 255],
+            ink: Default::default(),
             brush_size: 5.0,
             draw_on_selected_bone: false,
             bg_path_input: String::new(),

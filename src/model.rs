@@ -739,6 +739,8 @@ impl Character {
 /// A freehand vector drawing stroke (Blender Grease Pencil style).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Stroke2D {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ink: Option<crate::ink::Ink>,
     pub id: u32,
     /// `None` = drawn in world canvas space; `Some(bone_id)` = moves & rotates with that bone!
     pub bone_id: Option<u32>,

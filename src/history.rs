@@ -699,6 +699,7 @@ mod tests {
 
         // 5. Add / Erase Stroke
         let st = Stroke2D {
+            ink: None,
             id: 1,
             bone_id: None,
             character_id: None,
