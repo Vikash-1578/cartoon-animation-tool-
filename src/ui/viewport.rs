@@ -87,7 +87,7 @@ impl CartoonApp {
 
                 if self.tool_mode==ToolMode::Nodes && !self.playing {self.nodes(&response,&draw_view,&painter);}
 let hint = match self.tool_mode {
-ToolMode::Nodes=>"Drag anchors (white) or Bézier controls (gold) · Pause playback to edit",
+ToolMode::Nodes=>"White anchors · Gold handles · Shift: axis lock · Alt: anchor only · Esc: cancel",
                     ToolMode::Pose => "Pose/IK: Drag green rings for IK · Drag bones to rotate · Ctrl+Z Undo · Ctrl+Y Redo",
                     ToolMode::Draw => "Draw Mode: Drag to paint freehand strokes (Ctrl+Z Undo)",
                     ToolMode::Erase => "Erase Mode: Drag over drawn strokes to erase (Ctrl+Z Undo)",
@@ -149,35 +149,61 @@ ToolMode::Nodes=>"Drag anchors (white) or Bézier controls (gold) · Pause playb
                     let d = q.distance(pos);
                     if d < best {
                         best = d;
-                        self.node_drag = Some((s.id, i, p));
+                        self.node_drag = Some(crate::ink::NodeDrag::new(
+                            s.id,
+                            &s.points,
+                            i,
+                            degree,
+                            response.ctx.input(|i| i.modifiers.alt),
+                            q,
+                        ));
                     }
                 }
             }
         }
-        if let Some((id, index, before)) = self.node_drag {
-            let stop = response.drag_stopped_by(primary);
-            if stop {
-                self.node_drag = None
-            }
+        if let Some(drag) = self.node_drag.take() {
+            let id = drag.id;
             if let Some(s) = self.scene.strokes.iter_mut().find(|s| s.id == id) {
                 let wt = transform(s);
-                if let Some(p) = s.points.get_mut(index) {
-                    if let Some(pos) = response
-                        .interact_pointer_pos()
-                        .filter(|_| response.dragged_by(primary) || stop)
-                    {
-                        let q = view.screen_to_world(pos);
-                        *p = wt.map(|t| world_to_bone_local(t, q)).unwrap_or(q);
+                let stop = response.drag_stopped_by(primary);
+                let cancel = response.ctx.input(|i| i.key_pressed(egui::Key::Escape))
+                    || (!stop && !response.dragged_by(primary));
+                let mut delta =
+                    response.interact_pointer_pos().unwrap_or(drag.origin) - drag.origin;
+                if response.ctx.input(|i| i.modifiers.shift) {
+                    if delta.x.abs() > delta.y.abs() {
+                        delta.y = 0.
+                    } else {
+                        delta.x = 0.
                     }
-                    let after = *p;
-                    if stop && before != after {
-                        self.push_history(EditAction::MoveNode {
-                            id,
-                            index,
-                            before,
-                            after,
-                        });
+                }
+                let local = |pos| {
+                    let q = view.screen_to_world(pos);
+                    wt.map(|t| world_to_bone_local(t, q)).unwrap_or(q)
+                };
+                let a = local(drag.origin);
+                let b = local(drag.origin + delta);
+                drag.apply(
+                    &mut s.points,
+                    if cancel {
+                        Vec2f::ZERO
+                    } else {
+                        Vec2f::new(b.x - a.x, b.y - a.y)
+                    },
+                );
+                if stop && !cancel {
+                    let changes: Vec<_> = drag
+                        .original
+                        .iter()
+                        .filter_map(|&(i, p)| {
+                            s.points.get(i).filter(|&&v| v != p).map(|&v| (i, p, v))
+                        })
+                        .collect();
+                    if !changes.is_empty() {
+                        self.push_history(EditAction::MoveNode { id, changes });
                     }
+                } else if !cancel {
+                    self.node_drag = Some(drag);
                 }
             }
         }

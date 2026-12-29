@@ -54,9 +54,7 @@ pub enum EditAction {
     },
     MoveNode {
         id: u32,
-        index: usize,
-        before: Vec2f,
-        after: Vec2f,
+        changes: Vec<(usize, Vec2f, Vec2f)>,
     },
     AddStroke {
         stroke: Stroke2D,
@@ -211,16 +209,13 @@ impl EditAction {
                     sp.mesh = before.clone();
                 }
             }
-            EditAction::MoveNode {
-                id, index, before, ..
-            } => {
-                if let Some(p) = scene
-                    .strokes
-                    .iter_mut()
-                    .find(|s| s.id == *id)
-                    .and_then(|s| s.points.get_mut(*index))
-                {
-                    *p = *before;
+            EditAction::MoveNode { id, changes } => {
+                if let Some(s) = scene.strokes.iter_mut().find(|s| s.id == *id) {
+                    for change in changes {
+                        if let Some(p) = s.points.get_mut(change.0) {
+                            *p = change.1;
+                        }
+                    }
                 }
             }
             EditAction::AddStroke { stroke } => {
@@ -406,16 +401,13 @@ impl EditAction {
                     sp.mesh = after.clone();
                 }
             }
-            EditAction::MoveNode {
-                id, index, after, ..
-            } => {
-                if let Some(p) = scene
-                    .strokes
-                    .iter_mut()
-                    .find(|s| s.id == *id)
-                    .and_then(|s| s.points.get_mut(*index))
-                {
-                    *p = *after;
+            EditAction::MoveNode { id, changes } => {
+                if let Some(s) = scene.strokes.iter_mut().find(|s| s.id == *id) {
+                    for change in changes {
+                        if let Some(p) = s.points.get_mut(change.0) {
+                            *p = change.2;
+                        }
+                    }
                 }
             }
             EditAction::AddStroke { stroke } => {
@@ -746,6 +738,16 @@ mod tests {
         hist.redo(&mut scene, &mut clips, 3.0);
         assert_eq!(scene.strokes.len(), 1);
 
+        let changes = vec![
+            (0, Vec2f::ZERO, Vec2f::ONE),
+            (1, st.points[1], Vec2f::new(11., 11.)),
+        ];
+        scene.strokes[0].points = changes.iter().map(|c| c.2).collect();
+        hist.push(EditAction::MoveNode { id: 1, changes });
+        hist.undo(&mut scene, &mut clips, 3.);
+        assert_eq!(scene.strokes[0].points, st.points);
+        hist.redo(&mut scene, &mut clips, 3.);
+        assert_eq!(scene.strokes[0].points, [Vec2f::ONE, Vec2f::new(11., 11.)]);
         let erased = vec![(0, scene.strokes.remove(0))];
         hist.push(EditAction::EraseStrokes { removed: erased });
         hist.undo(&mut scene, &mut clips, 3.0);

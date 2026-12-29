@@ -113,7 +113,7 @@ pub struct CartoonApp {
     pub(super) selected_sprite: Option<u32>,
     pub(super) active_ik_drag: Option<usize>,
     pub(super) active_bone_drag: Option<u32>,
-    pub(super) node_drag: Option<(u32, usize, Vec2f)>,
+    pub(super) node_drag: Option<crate::ink::NodeDrag>,
     pub(super) active_stroke_id: Option<u32>,
     pub(super) pending_drag: Option<PendingDrag>,
     pub(super) hovered_ik: Option<usize>,

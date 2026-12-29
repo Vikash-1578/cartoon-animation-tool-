@@ -427,3 +427,58 @@ mod tests {
         assert!(loaded.ink.unwrap().closed);
     }
 }
+
+/// Keep only the affected nodes. Recompute from press positions to avoid drag drift.
+pub struct NodeDrag {
+    pub id: u32,
+    pub origin: eframe::egui::Pos2,
+    pub original: Vec<(usize, Vec2f)>,
+}
+impl NodeDrag {
+    pub fn new(
+        id: u32,
+        points: &[Vec2f],
+        i: usize,
+        degree: usize,
+        independent: bool,
+        origin: eframe::egui::Pos2,
+    ) -> Self {
+        let linked = degree == 3 && i.is_multiple_of(3) && !independent;
+        let radius = usize::from(linked);
+        let original = (i.saturating_sub(radius)..=i + radius)
+            .filter_map(|j| points.get(j).map(|&p| (j, p)))
+            .collect();
+        Self {
+            id,
+            origin,
+            original,
+        }
+    }
+    pub fn apply(&self, points: &mut [Vec2f], d: Vec2f) {
+        for &(i, p) in &self.original {
+            if let Some(v) = points.get_mut(i) {
+                *v = Vec2f::new(p.x + d.x, p.y + d.y);
+            }
+        }
+    }
+}
+#[test]
+fn linked_anchor_preserves_tangents_without_drift() {
+    let p = std::array::from_fn::<_, 7, _>(|i| Vec2f::new(i as f32, 0.));
+    let mut q = p;
+    let drag = NodeDrag::new(1, &p, 3, 3, false, Default::default());
+    for _ in 0..20 {
+        drag.apply(&mut q, Vec2f::ONE);
+    }
+    assert_eq!(q.map(|v| v.y), [0., 0., 1., 1., 1., 0., 0.]);
+    drag.apply(&mut q, Vec2f::ZERO);
+    assert_eq!(p, q);
+    for (i, independent, n) in [(0, false, 2), (6, false, 2), (3, true, 1), (4, false, 1)] {
+        assert_eq!(
+            NodeDrag::new(1, &p, i, 3, independent, Default::default())
+                .original
+                .len(),
+            n
+        );
+    }
+}
