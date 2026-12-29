@@ -17,6 +17,7 @@ impl CartoonApp {
 
                 ui.selectable_value(&mut self.tool_mode, ToolMode::Pose, "Pose / IK");
                 ui.selectable_value(&mut self.tool_mode, ToolMode::Draw, "Draw");
+                ui.selectable_value(&mut self.tool_mode, ToolMode::Nodes, "Nodes");
                 ui.selectable_value(&mut self.tool_mode, ToolMode::Erase, "Erase");
                 ui.selectable_value(&mut self.tool_mode, ToolMode::MoveSprite, "Move Sprite");
 

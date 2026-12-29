@@ -52,6 +52,12 @@ pub enum EditAction {
         before: Option<SpriteMesh>,
         after: Option<SpriteMesh>,
     },
+    MoveNode {
+        id: u32,
+        index: usize,
+        before: Vec2f,
+        after: Vec2f,
+    },
     AddStroke {
         stroke: Stroke2D,
     },
@@ -114,6 +120,7 @@ impl EditAction {
             EditAction::DeleteSprite { .. } => "delete sprite",
             EditAction::MoveSprite { .. } => "move sprite",
             EditAction::SetSpriteMesh { .. } => "set sprite mesh",
+            EditAction::MoveNode { .. } => "move curve node",
             EditAction::AddStroke { .. } => "draw stroke",
             EditAction::EraseStrokes { .. } => "erase strokes",
             EditAction::UpsertKeyframe { .. } => "edit keyframe",
@@ -202,6 +209,18 @@ impl EditAction {
             } => {
                 if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
                     sp.mesh = before.clone();
+                }
+            }
+            EditAction::MoveNode {
+                id, index, before, ..
+            } => {
+                if let Some(p) = scene
+                    .strokes
+                    .iter_mut()
+                    .find(|s| s.id == *id)
+                    .and_then(|s| s.points.get_mut(*index))
+                {
+                    *p = *before;
                 }
             }
             EditAction::AddStroke { stroke } => {
@@ -385,6 +404,18 @@ impl EditAction {
             } => {
                 if let Some(sp) = scene.sprites.iter_mut().find(|s| s.id == *sprite_id) {
                     sp.mesh = after.clone();
+                }
+            }
+            EditAction::MoveNode {
+                id, index, after, ..
+            } => {
+                if let Some(p) = scene
+                    .strokes
+                    .iter_mut()
+                    .find(|s| s.id == *id)
+                    .and_then(|s| s.points.get_mut(*index))
+                {
+                    *p = *after;
                 }
             }
             EditAction::AddStroke { stroke } => {

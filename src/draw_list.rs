@@ -195,7 +195,9 @@ pub enum DrawCmd {
         color: ColorRgba,
     },
     Ink {
-        tris: Vec<crate::ink::Tri>,
+        ink: crate::ink::Ink,
+        points: Vec<Vec2f>,
+        width: f32,
         color: ColorRgba,
     },
     Polyline {
@@ -2475,7 +2477,9 @@ fn emit_stroke(
         .collect();
     if let Some(ink) = stroke.ink {
         cmds.push(DrawCmd::Ink {
-            tris: ink.mesh(&points, stroke.thickness * vp.zoom),
+            ink,
+            points,
+            width: stroke.thickness * vp.zoom,
             color: stroke.color,
         });
         return;

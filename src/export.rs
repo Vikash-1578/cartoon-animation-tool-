@@ -155,6 +155,11 @@ pub(crate) struct Canvas {
 }
 
 impl Canvas {
+    fn draw_ink(&mut self, tris: &[crate::ink::Tri], color: ColorRgba) {
+        crate::ink::coverage(tris, self.width, self.height, |x, y, c| {
+            self.blend_px(x, y, color, c)
+        })
+    }
     pub(crate) fn new(width: u32, height: u32) -> Self {
         Self {
             width,
@@ -1101,11 +1106,12 @@ pub(crate) fn render_frame_into_vp(
             DrawCmd::Line { a, b, width, color } => {
                 canvas.fill_capsule(a.x, a.y, b.x, b.y, (width * 0.5).max(0.5), *color);
             }
-            DrawCmd::Ink { tris, color } => {
-                crate::ink::coverage(tris, canvas.width, canvas.height, |x, y, c| {
-                    canvas.blend_px(x, y, *color, c)
-                })
-            }
+            DrawCmd::Ink {
+                ink,
+                points,
+                width,
+                color,
+            } => canvas.draw_ink(&ink.mesh(points, *width), *color),
             DrawCmd::Polyline {
                 points,
                 width,
@@ -1820,5 +1826,56 @@ mod tests {
             right_cx - left_cx > 180.0,
             "Hindi bubble text MUST move with character! left={left_cx:.1}, right={right_cx:.1}"
         );
+    }
+}
+
+#[test]
+fn cubic_preview_matches_export_pixels() {
+    use crate::ink::{Ink, Path};
+    use crate::model::Vec2f as P;
+    let pts = [
+        P::new(-4., 31.),
+        P::new(18., -32.),
+        P::new(40., 76.),
+        P::new(69., 9.),
+    ];
+    let ink = Ink {
+        path: Path::Cubic,
+        start: 0.3,
+        end: 0.,
+        ..Default::default()
+    };
+    let color = ColorRgba::rgba(255, 255, 255, 193);
+    let mut canvas = Canvas::new(64, 48);
+    canvas.draw_ink(&ink.mesh(&pts, 9.), color);
+    for scale in [1., 1.5, 2.] {
+        let screen = pts.map(|p| P::new(p.x / scale + 12., p.y / scale + 8.));
+        let m = crate::renderer::preview_ink(
+            ink,
+            &screen,
+            9. / scale,
+            color,
+            eframe::egui::Rect::from_min_size(
+                eframe::egui::pos2(12., 8.),
+                eframe::egui::vec2(64. / scale, 48. / scale),
+            ),
+            scale,
+        );
+        let mut preview = vec![0u8; 64 * 48];
+        for quad in m.vertices.as_chunks::<4>().0 {
+            let x = |i: usize| ((quad[i].pos.x - 12.) * scale).round() as usize;
+            let y = ((quad[0].pos.y - 8.) * scale).round() as usize;
+            for col in x(0)..x(1) {
+                preview[y * 64 + col] = quad[0].color.a();
+            }
+        }
+        assert!(preview.iter().filter(|a| **a > 0).count() > 200);
+        for (a, pixel) in preview.iter().zip(canvas.pixels.as_chunks::<4>().0) {
+            assert!(
+                a.abs_diff(pixel[0]) <= 1,
+                "scale {scale}: {a} vs {}",
+                pixel[0]
+            );
+        }
     }
 }

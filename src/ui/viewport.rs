@@ -29,7 +29,7 @@ impl CartoonApp {
                     self.pan += response.drag_delta() / self.zoom;
                 } else {
                     match self.tool_mode {
-                        ToolMode::Draw => self.handle_draw_tool(&response, &view, active_id),
+                        ToolMode::Nodes=>{},ToolMode::Draw => self.handle_draw_tool(&response, &view, active_id),
                         ToolMode::Erase => self.handle_erase_tool(&response, &view),
                         ToolMode::MoveSprite => self.handle_move_sprite_tool(&response, &view),
                         ToolMode::Pose => self.handle_pose_tool(ui, &response, &view, active_id),
@@ -85,7 +85,9 @@ impl CartoonApp {
                     self.hovered_ik,
                 );
 
-                let hint = match self.tool_mode {
+                if self.tool_mode==ToolMode::Nodes && !self.playing {self.nodes(&response,&draw_view,&painter);}
+let hint = match self.tool_mode {
+ToolMode::Nodes=>"Drag anchors (white) or Bézier controls (gold) · Pause playback to edit",
                     ToolMode::Pose => "Pose/IK: Drag green rings for IK · Drag bones to rotate · Ctrl+Z Undo · Ctrl+Y Redo",
                     ToolMode::Draw => "Draw Mode: Drag to paint freehand strokes (Ctrl+Z Undo)",
                     ToolMode::Erase => "Erase Mode: Drag over drawn strokes to erase (Ctrl+Z Undo)",
@@ -101,6 +103,85 @@ impl CartoonApp {
             });
     }
 
+    fn nodes(&mut self, response: &egui::Response, view: &ViewTransform, painter: &egui::Painter) {
+        let origin = response.ctx.input(|i| i.pointer.press_origin());
+        let mut best = 10.;
+        let primary = egui::PointerButton::Primary;
+        let start = response.drag_started_by(primary);
+        if start {
+            self.node_drag = None
+        }
+        let worlds: HashMap<_, _> = self
+            .scene
+            .characters
+            .iter()
+            .map(|c| (c.id, solve_fk(c)))
+            .collect();
+        let transform = |s: &Stroke2D| worlds.get(&s.character_id?)?.get(&s.bone_id?);
+        for s in self.scene.strokes.iter().rev() {
+            let wt = transform(s);
+            let screen = |p| view.world_to_screen(wt.map(|t| t.transform_point(p)).unwrap_or(p));
+            let degree = match s.ink.map(|ink| ink.path) {
+                Some(crate::ink::Path::Quadratic) => 2,
+                Some(crate::ink::Path::Cubic) => 3,
+                _ => 1,
+            };
+            for (i, &p) in s.points.iter().enumerate() {
+                let pos = screen(p);
+                let control = i % degree != 0;
+                if degree > 1 && i > 0 && (degree == 2 || i % degree != 2) {
+                    painter.line_segment(
+                        [screen(s.points[i - 1]), pos],
+                        (1., Color32::from_rgb(255, 195, 48)),
+                    );
+                }
+                painter.circle(
+                    pos,
+                    if control { 4. } else { 5. },
+                    if control {
+                        Color32::GOLD
+                    } else {
+                        Color32::WHITE
+                    },
+                    (1.5, Color32::BLACK),
+                );
+                if let Some(q) = origin.filter(|_| start) {
+                    let d = q.distance(pos);
+                    if d < best {
+                        best = d;
+                        self.node_drag = Some((s.id, i, p));
+                    }
+                }
+            }
+        }
+        if let Some((id, index, before)) = self.node_drag {
+            let stop = response.drag_stopped_by(primary);
+            if stop {
+                self.node_drag = None
+            }
+            if let Some(s) = self.scene.strokes.iter_mut().find(|s| s.id == id) {
+                let wt = transform(s);
+                if let Some(p) = s.points.get_mut(index) {
+                    if let Some(pos) = response
+                        .interact_pointer_pos()
+                        .filter(|_| response.dragged_by(primary) || stop)
+                    {
+                        let q = view.screen_to_world(pos);
+                        *p = wt.map(|t| world_to_bone_local(t, q)).unwrap_or(q);
+                    }
+                    let after = *p;
+                    if stop && before != after {
+                        self.push_history(EditAction::MoveNode {
+                            id,
+                            index,
+                            before,
+                            after,
+                        });
+                    }
+                }
+            }
+        }
+    }
     fn handle_draw_tool(
         &mut self,
         response: &egui::Response,
@@ -108,7 +189,11 @@ impl CartoonApp {
         active_id: u32,
     ) {
         if response.drag_started_by(egui::PointerButton::Primary) {
-            if let Some(pos) = response.interact_pointer_pos() {
+            if let Some(pos) = response
+                .ctx
+                .input(|i| i.pointer.press_origin())
+                .or(response.interact_pointer_pos())
+            {
                 let wp = view.screen_to_world(pos);
                 let (cid, bid, local_pt) = if self.draw_on_selected_bone {
                     if let (Some(bid), Some(ch)) =
@@ -145,7 +230,10 @@ impl CartoonApp {
                 });
                 self.active_stroke_id = Some(id);
             }
-        } else if response.dragged_by(egui::PointerButton::Primary) {
+        }
+        if response.dragged_by(egui::PointerButton::Primary)
+            || response.drag_stopped_by(egui::PointerButton::Primary)
+        {
             if let (Some(sid), Some(pos)) = (self.active_stroke_id, response.interact_pointer_pos())
             {
                 let wp = view.screen_to_world(pos);
@@ -165,7 +253,21 @@ impl CartoonApp {
                     _ => wp,
                 };
                 if let Some(stroke) = self.scene.strokes.iter_mut().find(|s| s.id == sid) {
-                    if stroke
+                    let degree = match stroke.ink.map(|s| s.path) {
+                        Some(crate::ink::Path::Cubic) => 3,
+                        Some(crate::ink::Path::Quadratic) => 2,
+                        _ => 1,
+                    };
+                    if degree > 1 {
+                        let a = stroke.points[0];
+                        stroke.points.truncate(1);
+                        for i in 1..=degree {
+                            let t = i as f32 / degree as f32;
+                            stroke
+                                .points
+                                .push(Vec2f::new(a.x + (pt.x - a.x) * t, a.y + (pt.y - a.y) * t));
+                        }
+                    } else if stroke
                         .points
                         .last()
                         .map(|p| (p.x - pt.x).powi(2) + (p.y - pt.y).powi(2) > 4.0)

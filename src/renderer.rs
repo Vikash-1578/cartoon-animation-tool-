@@ -411,44 +411,20 @@ fn render_cmd(
             painter.circle_filled(pa, width * 0.5, col);
             painter.circle_filled(pb, width * 0.5, col);
         }
-        DrawCmd::Ink { tris, color } => {
-            let mut mesh = Mesh::default();
-            let clip = painter.clip_rect();
-            let scale = painter.ctx().pixels_per_point();
-            let local: Vec<_> = tris
-                .iter()
-                .map(|t| t.map(|v| (v - clip.min.to_vec2()) * scale))
-                .collect();
-            let mut run = None;
-            let mut emit = |(x, y, end, alpha): (i32, i32, i32, u8)| {
-                let rect = Rect::from_min_max(
-                    clip.min + egui::vec2(x as f32, y as f32) / scale,
-                    clip.min + egui::vec2(end as f32, (y + 1) as f32) / scale,
-                );
-                mesh.add_colored_rect(
-                    rect,
-                    Color32::from_rgba_unmultiplied(color.r, color.g, color.b, alpha),
-                );
-            };
-            crate::ink::coverage(
-                &local,
-                (clip.width() * scale).ceil() as u32,
-                (clip.height() * scale).ceil() as u32,
-                |x, y, c| {
-                    let alpha = (c * color.a as f32).round() as u8;
-                    if let Some((start, row, end, a)) = run {
-                        if row == y && end == x && a == alpha {
-                            run = Some((start, row, x + 1, a));
-                            return;
-                        }
-                        emit((start, row, end, a));
-                    }
-                    run = Some((x, y, x + 1, alpha));
-                },
+        DrawCmd::Ink {
+            ink,
+            points,
+            width,
+            color,
+        } => {
+            let mesh = preview_ink(
+                *ink,
+                points,
+                *width,
+                *color,
+                painter.clip_rect(),
+                painter.ctx().pixels_per_point(),
             );
-            if let Some(span) = run {
-                emit(span)
-            }
             painter.add(Shape::mesh(mesh));
         }
         DrawCmd::Polyline {
@@ -784,4 +760,55 @@ fn draw_ik_handles(
             Stroke::new(1.3_f32, Color32::WHITE),
         );
     }
+}
+
+pub(crate) fn preview_ink(
+    ink: crate::ink::Ink,
+    points: &[Vec2f],
+    width: f32,
+    color: ColorRgba,
+    clip: Rect,
+    scale: f32,
+) -> Mesh {
+    let mut mesh = Mesh::default();
+
+    // Subdivide in physical pixels so HiDPI never changes the error tolerance.
+    let local = ink.mesh(
+        &points
+            .iter()
+            .map(|p| Vec2f::new((p.x - clip.min.x) * scale, (p.y - clip.min.y) * scale))
+            .collect::<Vec<_>>(),
+        width * scale,
+    );
+    let mut run = None;
+    let mut emit = |(x, y, end, alpha): (i32, i32, i32, u8)| {
+        let rect = Rect::from_min_max(
+            clip.min + egui::vec2(x as f32, y as f32) / scale,
+            clip.min + egui::vec2(end as f32, (y + 1) as f32) / scale,
+        );
+        mesh.add_colored_rect(
+            rect,
+            Color32::from_rgba_unmultiplied(color.r, color.g, color.b, alpha),
+        );
+    };
+    crate::ink::coverage(
+        &local,
+        (clip.width() * scale).ceil() as u32,
+        (clip.height() * scale).ceil() as u32,
+        |x, y, c| {
+            let alpha = (c * color.a as f32).round() as u8;
+            if let Some((start, row, end, a)) = run {
+                if row == y && end == x && a == alpha {
+                    run = Some((start, row, x + 1, a));
+                    return;
+                }
+                emit((start, row, end, a));
+            }
+            run = Some((x, y, x + 1, alpha));
+        },
+    );
+    if let Some(span) = run {
+        emit(span)
+    }
+    mesh
 }
