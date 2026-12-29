@@ -14,7 +14,7 @@ use eframe::egui::{self, Vec2};
 use crate::anim::{AnimationClip, Easing, Keyframe};
 use crate::export::{apply_character_clips, ExportConfig};
 use crate::history::{EditAction, History};
-use crate::model::{demo_scene, Character, PropKind, Scene, Vec2f};
+use crate::model::{demo_scene, PropKind, Scene, Vec2f};
 use crate::recovery::{
     clear_recovery, default_recovery_dir, discover_recoveries, doc_id_for_path, new_doc_id,
     write_recovery_snapshot, RecoveryCandidate,
@@ -144,6 +144,8 @@ pub struct CartoonApp {
 
     // Multi-character timeline state
     pub(super) clips: BTreeMap<u32, AnimationClip>,
+    pub(super) action_secs: f32,
+    pub(super) walk_distance: f32,
     pub(super) duration: f32,
     pub(super) fps: f32,
     pub(super) current_time: f32,
@@ -235,6 +237,8 @@ impl Default for CartoonApp {
             show_mesh_wireframe: true,
             tex_cache: TextureCache::default(),
             clips: BTreeMap::new(),
+            action_secs: 2.,
+            walk_distance: 140.,
             duration: 3.0,
             fps: 30.0,
             current_time: 0.0,
@@ -526,6 +530,12 @@ impl CartoonApp {
                         self.scene = project.scene;
                         self.clips = resolved;
                         self.current_time = self.current_time.clamp(0.0, self.duration);
+                        for ch in &mut self.scene.characters {
+                            if let Some(c) = self.clips.get(&ch.id).filter(|c| !c.blocks.is_empty())
+                            {
+                                c.sample_into(self.current_time, ch);
+                            }
+                        }
                         if let Some(first) = self.scene.characters.first() {
                             self.active_char_id = first.id;
                             self.selected_bone = first.bones.first().map(|b| b.id);
@@ -811,21 +821,35 @@ impl CartoonApp {
         }
     }
 
+    fn refresh_sequence(&mut self, d: f32) {
+        self.duration = d;
+        self.playing = false;
+        self.current_time = self.current_time.min(d);
+        crate::export::apply_character_clips(&mut self.scene, &self.clips, self.current_time);
+    }
     pub(super) fn perform_undo(&mut self) {
+        let duration = self.history.sequence_duration(false);
         if let Some(label) = self
             .history
             .undo(&mut self.scene, &mut self.clips, self.duration)
         {
+            if let Some(d) = duration {
+                self.refresh_sequence(d);
+            }
             self.sync_dirty_from_history();
             self.status_msg = Some((format!("Undo: {label}"), false));
         }
     }
 
     pub(super) fn perform_redo(&mut self) {
+        let duration = self.history.sequence_duration(true);
         if let Some(label) = self
             .history
             .redo(&mut self.scene, &mut self.clips, self.duration)
         {
+            if let Some(d) = duration {
+                self.refresh_sequence(d);
+            }
             self.sync_dirty_from_history();
             self.status_msg = Some((format!("Redo: {label}"), false));
         }
@@ -940,21 +964,6 @@ impl CartoonApp {
             prev,
             next: kf,
         });
-    }
-
-    pub(super) fn load_preset<F: FnOnce(&Character) -> AnimationClip>(&mut self, builder: F) {
-        let active_id = self.active_char_id;
-        if let Some(ch) = self.scene.character_mut(active_id) {
-            let built = builder(ch);
-            self.duration = self.duration.max(built.duration);
-            built.sample_into(0.0, ch);
-            self.clips.insert(active_id, built);
-            self.sync_clip_durations();
-            self.current_time = 0.0;
-            self.playing = true;
-            self.last_tick = Some(Instant::now());
-            self.mark_direct_dirty();
-        }
     }
 
     pub(super) fn start_export_mp4(&mut self) {

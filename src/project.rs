@@ -187,6 +187,14 @@ fn sanitize_clip(clip: &mut AnimationClip) {
     if !clip.fps.is_finite() || clip.fps < 1.0 {
         clip.fps = 30.0;
     }
+    let mut prev = 0.;
+    clip.blocks.retain(|b| {
+        let ok = b.start >= prev && b.end <= clip.duration && b.end > b.start;
+        if ok {
+            prev = b.end;
+        }
+        ok
+    });
     for kf in &mut clip.keyframes {
         kf.time = kf.time.clamp(0.0, clip.duration);
     }

@@ -73,3 +73,18 @@ cargo run --release --locked -- --render portable-robu/project.cartoon.json --ou
 Package copies referenced backgrounds, sprites, mesh textures and WAV tracks. Check the input project and referenced files before sharing. Missing media blocks packaging. Existing destinations are never merged.
 
 Each editor session owns a separate recovery snapshot. A local file lock keeps live snapshots out of other recovery lists and is released by the OS on exit. This protects recovery snapshots, not concurrent edits of the same original project file. Use Rust 1.89 or newer for standard-library file locking.
+
+## Multi-action timeline
+
+Select a built-in character. Set the seconds beside **Append** and set **Walk ΔX** to the signed horizontal travel in scene units. Click **Walk**, change the seconds, click **Stop Pose**, then **Talk**. **Play all** starts at zero. **Rewind** controls playback. **Stop Pose** adds a timed hold to the animation.
+
+Each button appends at the end of the current actor's motion. Colored blocks sit above editable keys. Scrub into a block to **Replace** its motion within the existing time range, or **Split at key** to divide it at the nearest interior motion key. Splitting does not resample motion. Blocks without interior keys cannot be split. Replacement keeps the next block's starting pose, so a replacement hold may ease out at its tail. Walk distance on a bounded replacement is determined by those endpoints. Restore deleted boundary keys before replacing. Clear motion keeps audio and mouth events. Undo/redo applies to the whole operation.
+
+Motion presets target the built-in humanoid skeleton. Talk supplies a gesture and mouth animation, not generated speech. Existing mouth events take priority. The legacy project loader reads tracks without blocks. Older builds may discard block labels on save.
+
+Reproduce the silent 7.2-second demo in a fresh folder outside the checkout with FFmpeg available.
+
+~~~text
+cartoon-maker --generate-fixture actions --out ../actions-demo
+cartoon-maker --render ../actions-demo/actions.cartoon.json --out ../actions-demo/scene.mp4 --width 1920 --height 1080 --fps 30
+~~~

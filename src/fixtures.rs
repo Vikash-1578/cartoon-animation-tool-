@@ -12,6 +12,23 @@ use crate::model::{
 };
 use crate::project::{save_project, ProjectFile};
 
+pub fn generate_actions(dir: &Path) -> Result<std::path::PathBuf, String> {
+    use crate::sequence::Action;
+    let mut scene = crate::model::demo_scene();
+    scene.characters[0] = crate::model::preset_chintu(1, Vec2f::new(-145., 45.));
+    let mut clip = AnimationClip::new("Walk, stop, talk", 0.5);
+    for (action, seconds) in [(Action::Walk, 3.), (Action::Stop, 1.), (Action::Talk, 3.2)] {
+        clip.sequence(&scene.characters[0], action, seconds, 205., None)?;
+    }
+    fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    let path = dir.join("actions.cartoon.json");
+    if path.exists() {
+        return Err("Choose an empty fixture folder".into());
+    }
+    save_project(&path, &ProjectFile::new(scene, clip))?;
+    Ok(path)
+}
+
 /// Procedurally generates the lightweight, reproducible **Robu** custom mesh test character fixture
 /// into `out_dir` using ONLY pure Rust + the existing `image` crate (zero embedded binary assets!).
 ///

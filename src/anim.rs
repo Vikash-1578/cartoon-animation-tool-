@@ -82,6 +82,8 @@ impl Keyframe {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AnimationClip {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocks: Vec<crate::sequence::Block>,
     pub name: String,
     pub duration: f32,
     pub fps: f32,
@@ -101,6 +103,7 @@ impl AnimationClip {
             duration: duration.max(0.5),
             fps: 30.0,
             keyframes: Vec::new(),
+            blocks: vec![],
             audio_path: None,
             mouth_events: Vec::new(),
         }
@@ -172,7 +175,7 @@ impl AnimationClip {
                     let mut a = &self.keyframes[0];
                     let mut b = last;
                     for win in self.keyframes.windows(2) {
-                        if t >= win[0].time && t <= win[1].time {
+                        if t >= win[0].time && t < win[1].time {
                             a = &win[0];
                             b = &win[1];
                             break;
@@ -214,7 +217,7 @@ impl AnimationClip {
     }
 }
 
-fn apply_keyframe(kf: &Keyframe, character: &mut Character) {
+pub(crate) fn apply_keyframe(kf: &Keyframe, character: &mut Character) {
     for bone in &mut character.bones {
         if let Some(&rot) = kf.bone_rotations.get(&bone.id) {
             bone.set_rotation_clamped(rot);
@@ -282,55 +285,73 @@ pub fn demo_wave_clip(character: &Character) -> AnimationClip {
 }
 
 /// 2. Full looping cartoon walk cycle with swinging arms, knee bends, and hip bounce.
-pub fn demo_walk_clip(character: &Character) -> AnimationClip {
-    let mut clip = AnimationClip::new("Walk Cycle", 1.6);
-    let mut base = character.clone();
-    base.reset_pose();
-
-    let step = |stride: f32, lift_l: f32, lift_r: f32, bounce: f32, arm_swing: f32| {
-        let mut p = base.clone();
-        p.root_position.y = base.rest_root_position.y + bounce;
-        if let Some(b) = p.bone_mut(8) {
-            b.set_rotation_clamped(std::f32::consts::PI + stride);
+pub fn walk_keys(character: &Character, duration: f32, travel: f32) -> Vec<Keyframe> {
+    use crate::model::IkChain;
+    use crate::rig::{solve_fk, solve_two_bone_ik};
+    let mut actor = character.clone();
+    actor.reset_pose();
+    let scale = actor.scale.max(0.25);
+    let feet = solve_fk(&actor);
+    let legs = [
+        IkChain::new("Left", 8, 9, 1.),
+        IkChain::new("Right", 10, 11, -1.),
+    ];
+    let targets = legs
+        .each_ref()
+        .map(|leg| feet[&leg.lower_id].tip(actor.bone(leg.lower_id).unwrap().length));
+    let steps = (duration * 2.)
+        .round()
+        .max((travel.abs() / (26. * scale)).ceil() + 1.)
+        .max(2.) as usize;
+    let stride = travel / (steps - 1) as f32;
+    let mut keys = Vec::new();
+    // Alternate planted feet. First and last steps cover half the normal swing.
+    for j in 1..steps * 6 {
+        let step = j / 6;
+        let u = (j % 6) as f32 / 6.;
+        let swing = u * u * (3. - 2. * u);
+        let lift = (std::f32::consts::PI * u).sin().powi(2);
+        let from = step.saturating_sub(1) as f32 * stride;
+        let to = (step + 1).min(steps - 1) as f32 * stride;
+        let moving = from + (to - from) * swing;
+        let planted = step as f32 * stride;
+        let x = (moving + planted) * 0.5;
+        let reach = (moving - planted).abs() * 0.5;
+        let bob = reach * reach / (210. * scale) + 0.6 * scale * lift;
+        actor.root_position = Vec2f::new(
+            actor.rest_root_position.x + x,
+            actor.rest_root_position.y + bob,
+        );
+        let lead = if (travel >= 0.) ^ actor.flip_x { 1 } else { 0 };
+        let active = (step + lead) % 2;
+        for (idx, leg) in legs.iter().enumerate() {
+            let mut foot = targets[idx];
+            if idx == active {
+                foot.x += moving;
+                foot.y -= lift * 14. * scale;
+            } else {
+                foot.x += planted;
+            }
+            solve_two_bone_ik(&mut actor, leg, foot);
         }
-        if let Some(b) = p.bone_mut(9) {
-            b.set_rotation_clamped(lift_l);
+        let phase = (moving - planted) / (26. * scale) * if active == 0 { 1. } else { -1. };
+        for (id, delta) in [
+            (4, 0.32 * phase),
+            (6, -0.32 * phase),
+            (2, 0.035 * phase),
+            (3, -0.025 * phase),
+        ] {
+            if let Some(b) = actor.bone_mut(id) {
+                b.set_rotation_clamped(b.rest_rotation + delta);
+            }
         }
-        if let Some(b) = p.bone_mut(10) {
-            b.set_rotation_clamped(std::f32::consts::PI - stride);
-        }
-        if let Some(b) = p.bone_mut(11) {
-            b.set_rotation_clamped(-lift_r);
-        }
-        if let Some(b) = p.bone_mut(4) {
-            b.set_rotation_clamped(-2.55 - arm_swing);
-        }
-        if let Some(b) = p.bone_mut(5) {
-            b.set_rotation_clamped(0.35 + arm_swing.abs() * 0.4);
-        }
-        if let Some(b) = p.bone_mut(6) {
-            b.set_rotation_clamped(2.55 - arm_swing);
-        }
-        if let Some(b) = p.bone_mut(7) {
-            b.set_rotation_clamped(-0.35 - arm_swing.abs() * 0.4);
-        }
-        if let Some(b) = p.bone_mut(2) {
-            b.set_rotation_clamped(arm_swing * 0.08);
-        }
-        p
-    };
-
-    let p0 = step(0.42, 0.05, 0.55, 0.0, 0.42);
-    let p1 = step(0.0, 0.0, 0.85, -10.0, 0.0);
-    let p2 = step(-0.42, 0.55, 0.05, 0.0, -0.42);
-    let p3 = step(0.0, 0.85, 0.0, -10.0, 0.0);
-
-    clip.upsert_keyframe(Keyframe::capture(&p0, 0.0, Easing::Smooth));
-    clip.upsert_keyframe(Keyframe::capture(&p1, 0.4, Easing::Smooth));
-    clip.upsert_keyframe(Keyframe::capture(&p2, 0.8, Easing::Smooth));
-    clip.upsert_keyframe(Keyframe::capture(&p3, 1.2, Easing::Smooth));
-    clip.upsert_keyframe(Keyframe::capture(&p0, 1.6, Easing::Smooth));
-    clip
+        keys.push(Keyframe::capture(
+            &actor,
+            duration * j as f32 / (steps * 6) as f32,
+            Easing::Linear,
+        ));
+    }
+    keys
 }
 
 /// 3. Expressive talking & gesturing clip.

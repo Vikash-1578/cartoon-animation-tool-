@@ -16,6 +16,7 @@ mod project;
 mod recovery;
 mod renderer;
 mod rig;
+mod sequence;
 mod skeleton206;
 mod sprites;
 mod story;
@@ -98,9 +99,13 @@ fn main() -> eframe::Result<()> {
             .map(PathBuf::from)
             .unwrap_or_else(|| PathBuf::from("robu_fixture"));
         match fixture_name.trim().to_ascii_lowercase().as_str() {
-            "robu" => match fixtures::generate_robu_fixture(&out_dir) {
+            name @ ("robu" | "actions") => match if name == "actions" {
+                fixtures::generate_actions(&out_dir)
+            } else {
+                fixtures::generate_robu_fixture(&out_dir)
+            } {
                 Ok(p) => {
-                    println!("Generated reproducible Robu fixture -> {}", p.display());
+                    println!("Generated reproducible {name} fixture -> {}", p.display());
                     return Ok(());
                 }
                 Err(e) => {
@@ -109,7 +114,7 @@ fn main() -> eframe::Result<()> {
                 }
             },
             other => {
-                eprintln!("Unknown fixture '{other}'. Supported: robu");
+                eprintln!("Unknown fixture '{other}'. Supported: robu, actions");
                 std::process::exit(1);
             }
         }

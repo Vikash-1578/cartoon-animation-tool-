@@ -63,6 +63,13 @@ pub enum EditAction {
         /// `(original_index, stroke)` stored in ascending index order for exact re-insertion.
         removed: Vec<(usize, Stroke2D)>,
     },
+    Sequence {
+        char_id: u32,
+        before: Box<Option<AnimationClip>>,
+        initial: Box<Keyframe>,
+        after: Box<AnimationClip>,
+        old_duration: f32,
+    },
     UpsertKeyframe {
         char_id: u32,
         prev: Option<Keyframe>,
@@ -121,6 +128,7 @@ impl EditAction {
             EditAction::MoveNode { .. } => "move curve node",
             EditAction::AddStroke { .. } => "draw stroke",
             EditAction::EraseStrokes { .. } => "erase strokes",
+            EditAction::Sequence { .. } => "sequence actions",
             EditAction::UpsertKeyframe { .. } => "edit keyframe",
             EditAction::DeleteKeyframe { .. } => "delete keyframe",
             EditAction::SceneCamera { .. } => "camera edit",
@@ -227,6 +235,21 @@ impl EditAction {
                 for (idx, stroke) in sorted {
                     let pos = idx.min(scene.strokes.len());
                     scene.strokes.insert(pos, stroke);
+                }
+            }
+            EditAction::Sequence {
+                char_id,
+                before,
+                initial,
+                ..
+            } => {
+                if let Some(ch) = scene.character_mut(*char_id) {
+                    crate::anim::apply_keyframe(initial, ch);
+                }
+                if let Some(c) = before.as_ref() {
+                    clips.insert(*char_id, c.clone());
+                } else {
+                    clips.remove(char_id);
                 }
             }
             EditAction::UpsertKeyframe {
@@ -418,6 +441,9 @@ impl EditAction {
                     .strokes
                     .retain(|s| !removed.iter().any(|(_, r)| r.id == s.id));
             }
+            EditAction::Sequence { char_id, after, .. } => {
+                clips.insert(*char_id, (**after).clone());
+            }
             EditAction::UpsertKeyframe { char_id, next, .. } => {
                 let clip = clips
                     .entry(*char_id)
@@ -584,6 +610,23 @@ impl History {
         Some(lbl)
     }
 
+    pub fn sequence_duration(&self, redo: bool) -> Option<f32> {
+        let e = if redo {
+            self.redo_stack.last()
+        } else {
+            self.undo_stack.last()
+        }?;
+        if let EditAction::Sequence {
+            after,
+            old_duration,
+            ..
+        } = &e.action
+        {
+            Some(if redo { after.duration } else { *old_duration })
+        } else {
+            None
+        }
+    }
     pub fn can_undo(&self) -> bool {
         !self.undo_stack.is_empty()
     }
